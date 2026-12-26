@@ -154,3 +154,37 @@ func TestServiceSDDLDeixaODonoSoIniciar(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateShortcut(t *testing.T) {
+	dir := t.TempDir()
+	alvo := filepath.Join(dir, "DiscordGoLiveBypass.exe")
+	if err := os.WriteFile(alvo, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "DiscordGoLiveBypass.lnk")
+	if err := createShortcut(link, alvo); err != nil {
+		t.Fatalf("createShortcut: %v", err)
+	}
+	raw, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// O .lnk guarda os textos em UTF-16.
+	if !strings.Contains(strings.ReplaceAll(string(raw), "\x00", ""), "DiscordGoLiveBypass.exe") {
+		t.Error("o atalho não aponta para o programa")
+	}
+}
+
+func TestNeedsRemoverCopy(t *testing.T) {
+	programas := `C:\Program Files\DiscordGoLiveBypass`
+	for self, quer := range map[string]bool{
+		programas + `\DiscordGoLiveBypass.exe`:                             true,
+		`c:\program files\discordgolivebypass\DiscordGoLiveBypass.exe`:     true,
+		`C:\Windows\Temp\` + removerPrefix + `ABC\DiscordGoLiveBypass.exe`: false,
+		`C:\Users\alguem\Downloads\DiscordGoLiveBypass.exe`:                false,
+	} {
+		if got := needsRemoverCopy(self, programas); got != quer {
+			t.Errorf("needsRemoverCopy(%s) = %v", self, got)
+		}
+	}
+}

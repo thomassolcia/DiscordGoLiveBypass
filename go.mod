@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/ProtonMail/go-srp v0.0.7
+	github.com/go-ole/go-ole v1.3.0
 	github.com/wailsapp/go-webview2 v1.0.22
 	github.com/wailsapp/wails/v2 v2.17.4
 	golang.org/x/sys v0.51.0
@@ -19,7 +20,6 @@ require (
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/cronokirby/saferith v0.33.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
-	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect

@@ -6,16 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/go-ole/go-ole"
+	"github.com/go-ole/go-ole/oleutil"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -75,36 +76,6 @@ func saveSettings(dir string, settings serviceSettings) error {
 		return err
 	}
 	return writeAtomic(filepath.Join(dir, "settings.json"), raw)
-}
-
-func writeAtomic(path string, raw []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// A pasta guarda a chave da VPN. Só o sistema e os administradores entram nela, sem herdar
-// nada do ProgramData, que por padrão deixa qualquer usuário ler.
-func protectDataDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
 type tunnelService struct {
@@ -312,7 +283,7 @@ func (s *tunnelService) Execute(args []string, requests <-chan svc.ChangeRequest
 
 func runService() error {
 	dir := serviceDataDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := protectDataDir(dir); err != nil {
 		return err
 	}
 
@@ -388,21 +359,46 @@ func deleteOnReboot(path string) {
 	}
 }
 
-func hiddenCommand(name string, args ...string) *exec.Cmd {
-	cmd := exec.Command(name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	return cmd
-}
+// O WScript.Shell pelo identificador da classe, e não pelo nome: o nome também é procurado no
+// registro do usuário, e a instalação roda como administrador.
+var wshShellClass = ole.NewGUID("{72C24DD5-D70A-438B-8A42-98424B88AFB8}")
 
 func createShortcut(link, target string) error {
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	script := fmt.Sprintf("$s = (New-Object -ComObject WScript.Shell).CreateShortcut(%s); $s.TargetPath = %s; $s.WorkingDirectory = %s; $s.Description = 'Go Live de volta no Discord'; $s.Save()",
-		quote(link), quote(target), quote(filepath.Dir(target)))
-	out, err := hiddenCommand("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
+		return err
 	}
-	return nil
+	defer ole.CoUninitialize()
+
+	unknown, err := ole.CreateInstance(wshShellClass, ole.IID_IDispatch)
+	if err != nil {
+		return err
+	}
+	defer unknown.Release()
+	shell, err := unknown.QueryInterface(ole.IID_IDispatch)
+	if err != nil {
+		return err
+	}
+	defer shell.Release()
+
+	created, err := oleutil.CallMethod(shell, "CreateShortcut", link)
+	if err != nil {
+		return err
+	}
+	shortcut := created.ToIDispatch()
+	defer shortcut.Release()
+	for _, property := range [][2]string{
+		{"TargetPath", target},
+		{"WorkingDirectory", filepath.Dir(target)},
+		{"Description", "Go Live de volta no Discord"},
+	} {
+		if _, err := oleutil.PutProperty(shortcut, property[0], property[1]); err != nil {
+			return fmt.Errorf("%s: %w", property[0], err)
+		}
+	}
+	_, err = oleutil.CallMethod(shortcut, "Save")
+	return err
 }
 
 // Atualizar não pode desfazer a escolha de não iniciar com o Windows. Instalação nova, ou
@@ -533,16 +529,61 @@ func installService(ownerSID string) error {
 	return nil
 }
 
-// uninstallService desfaz tudo o que a instalação fez. Ele roda de uma cópia temporária,
-// porque o executável instalado não pode apagar a si mesmo, e espera a janela fechar.
-func uninstallService(waitPID int) error {
+const removerPrefix = "DiscordGoLiveBypass-remover-"
+
+// needsRemoverCopy diz se a remoção precisa sair do executável em uso: o instalado não pode
+// apagar a si mesmo.
+func needsRemoverCopy(self, programs string) bool {
+	return strings.EqualFold(filepath.Dir(self), filepath.Clean(programs))
+}
+
+// continueFromCopy leva a remoção para uma cópia numa pasta em que só administrador escreve.
+// Quem copia é o processo já elevado. Copiar antes, na pasta temporária da pessoa, deixaria
+// outro programa trocar o arquivo entre a cópia e o "Sim" do Windows.
+func continueFromCopy(self string) error {
+	dir, err := newAdminOnlyDir(removerPrefix)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	remover := filepath.Join(dir, filepath.Base(self))
+	if err := os.WriteFile(remover, raw, 0o700); err != nil {
+		return err
+	}
+	cmd := exec.Command(remover, "-uninstall", "-wait-pid", fmt.Sprint(os.Getpid()))
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// uninstallService desfaz tudo o que a instalação fez, depois de a janela fechar. Devolve
+// true quando passou o trabalho para a cópia, que é quem avisa a pessoa no fim.
+func uninstallService(waitPID int) (handedOver bool, err error) {
 	if !isElevated() {
-		return errors.New("a desinstalação precisa de permissão de administrador")
+		return false, errors.New("a desinstalação precisa de permissão de administrador")
 	}
 	if waitPID > 0 {
 		waitProcessExit(waitPID, 30*time.Second)
 	}
+	self, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	if needsRemoverCopy(self, programDir()) {
+		if err := continueFromCopy(self); err != nil {
+			return false, fmt.Errorf("não consegui preparar a remoção: %v", err)
+		}
+		return true, nil
+	}
+	return false, removeEverything(self)
+}
 
+func removeEverything(self string) error {
 	manager, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("não consegui falar com o gerenciador de serviços: %v", err)
@@ -583,8 +624,11 @@ func uninstallService(waitPID int) error {
 		}
 	}
 
-	if self, err := os.Executable(); err == nil {
+	// A cópia sai na próxima reinicialização. O executável que a pessoa baixou, não: quando a
+	// remoção parte dele, ele é arquivo dela.
+	if dir := filepath.Dir(self); strings.HasPrefix(filepath.Base(dir), removerPrefix) {
 		deleteOnReboot(self)
+		deleteOnReboot(dir)
 	}
 	return nil
 }
@@ -596,41 +640,4 @@ func waitProcessExit(pid int, timeout time.Duration) {
 	}
 	defer windows.CloseHandle(handle)
 	windows.WaitForSingleObject(handle, uint32(timeout.Milliseconds()))
-}
-
-// O processo elevado não tem como devolver texto para a janela além do código de saída,
-// então o motivo de uma falha vai num arquivo que ela lê depois.
-func writeResult(path string, err error) int {
-	if path == "" {
-		if err != nil {
-			return 1
-		}
-		return 0
-	}
-	message := ""
-	if err != nil {
-		message = err.Error()
-	}
-	raw, _ := json.Marshal(map[string]string{"error": message})
-	os.WriteFile(path, raw, 0o600)
-	if err != nil {
-		return 1
-	}
-	return 0
-}
-
-func readResult(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	var result map[string]string
-	if err := json.NewDecoder(io.LimitReader(file, 64*1024)).Decode(&result); err != nil {
-		return nil
-	}
-	if result["error"] != "" {
-		return errors.New(result["error"])
-	}
-	return nil
 }

@@ -609,22 +609,22 @@ func (a *App) install() error {
 	if err != nil {
 		return err
 	}
-	result := filepath.Join(os.TempDir(), fmt.Sprintf("DiscordGoLiveBypass-instalacao-%d.json", os.Getpid()))
-	os.Remove(result)
-	defer os.Remove(result)
+	owner := currentUserSID()
+	result, err := listenResult(owner)
+	if err != nil {
+		return fmt.Errorf("não consegui preparar a instalação: %v", err)
+	}
+	defer result.Close()
 
-	code, err := runElevated(exe, []string{"-install", "-owner", currentUserSID(), "-result", result})
+	code, err := runElevated(exe, []string{"-install", "-owner", owner, "-result", result.Path})
 	if errors.Is(err, errElevationDenied) {
 		return errors.New("sem a permissão de administrador o Windows não deixa instalar o serviço do túnel. Clique de novo e responda Sim no aviso")
 	}
 	if err != nil {
 		return fmt.Errorf("não consegui pedir a permissão de administrador: %v", err)
 	}
-	if err := readResult(result); err != nil {
+	if err := result.outcome(code); err != nil {
 		return err
-	}
-	if code != 0 {
-		return fmt.Errorf("a instalação terminou com o código %d", code)
 	}
 	return waitService(15 * time.Second)
 }
@@ -760,19 +760,17 @@ func (a *App) AbrirProton()  { runtime.BrowserOpenURL(a.ctx, protonDownloads) }
 func (a *App) AbrirAjuda()   { runtime.BrowserOpenURL(a.ctx, helpURL) }
 func (a *App) AbrirRelease() { runtime.BrowserOpenURL(a.ctx, releasesPage) }
 
-// O executável instalado não pode apagar a si mesmo, então a remoção roda de uma cópia
-// temporária, que espera esta janela fechar antes de começar.
+// A remoção roda elevada e espera esta janela fechar antes de começar.
 func (a *App) Desinstalar() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	copyPath := filepath.Join(os.TempDir(), "DiscordGoLiveBypass-remover.exe")
-	raw, err := os.ReadFile(exe)
-	if err != nil {
-		return err
+	err = startElevated(exe, []string{"-uninstall", "-wait-pid", fmt.Sprint(os.Getpid())})
+	if errors.Is(err, errElevationDenied) {
+		return errors.New("sem a permissão de administrador o Windows não deixa remover o serviço")
 	}
-	if err := os.WriteFile(copyPath, raw, 0o755); err != nil {
+	if err != nil {
 		return err
 	}
 	// A remoção roda como administrador, que pode ser outra conta: a entrada do Iniciar,
@@ -780,15 +778,7 @@ func (a *App) Desinstalar() error {
 	if err := userStartup.set(false, ""); err != nil {
 		log.Printf("entrada do Iniciar do Windows: %v", err)
 	}
-
-	err = startElevated(copyPath, []string{"-uninstall", "-wait-pid", fmt.Sprint(os.Getpid())})
-	if errors.Is(err, errElevationDenied) {
-		return errors.New("sem a permissão de administrador o Windows não deixa remover o serviço")
-	}
-	if err != nil {
-		return err
-	}
-	runtime.Quit(a.ctx)
+	a.quit()
 	return nil
 }
 

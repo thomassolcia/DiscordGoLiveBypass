@@ -42,15 +42,16 @@ func main() {
 			os.Exit(1)
 		}
 	case *install:
-		os.Exit(writeResult(*result, installService(*owner)))
+		os.Exit(reportResult(*result, installService(*owner)))
 	case *uninstall:
-		err := uninstallService(*waitPID)
-		if err != nil {
+		handedOver, err := uninstallService(*waitPID)
+		switch {
+		case err != nil:
 			messageBox("DiscordGoLiveBypass", "Não consegui remover tudo: "+err.Error(), windows.MB_ICONERROR)
-		} else {
+			os.Exit(1)
+		case !handedOver:
 			messageBox("DiscordGoLiveBypass", "O DiscordGoLiveBypass foi removido. O Discord volta a sair pela sua conexão normal.", windows.MB_ICONINFORMATION)
 		}
-		os.Exit(writeResult(*result, err))
 	default:
 		if err := runGUI(*tray); err != nil {
 			messageBox("DiscordGoLiveBypass", "A janela não abriu: "+err.Error(), windows.MB_ICONERROR)
