@@ -46,12 +46,12 @@
         "info": {
           "0409": {
             "ProductName": "DiscordGoLiveBypass",
-            "FileDescription": "Leva so o Discord por uma VPN WireGuard, para o Go Live voltar",
+            "FileDescription": "DiscordGoLiveBypass",
             "CompanyName": "Thomas Solcia",
             "LegalCopyright": "Licenca GPL-3.0, codigo em github.com/thomassolcia/DiscordGoLiveBypass",
             "OriginalFilename": "DiscordGoLiveBypass.exe",
             "InternalName": "DiscordGoLiveBypass",
-            "Comments": "Codigo aberto. Compilado pelo GitHub Actions, com log publico e soma SHA256 em cada release."
+            "Comments": "Leva so o Discord por uma VPN WireGuard, para o Go Live voltar. Codigo aberto. Compilado pelo GitHub Actions, com log publico e soma SHA256 em cada release."
           }
         }
       }
