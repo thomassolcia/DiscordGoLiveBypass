@@ -369,7 +369,7 @@ Logo depois de atualizar da 2.1, o Discord também pode guardar o teste de latê
 <summary><strong>Como mandar informação útil numa issue</strong></summary>
 <br>
 
-Com o Discord aberto, clique com o botão direito no `Validar-rota.ps1`, escolha **Executar com o PowerShell** e cole o resultado na issue, junto de um print da janela. Nada ali mostra a chave da VPN. O registro da janela fica em `%APPDATA%\DiscordGoLiveBypass\janela.log`.
+Com o Discord aberto, clique com o botão direito no `Validar-rota.ps1`, escolha **Executar com o PowerShell** e cole o resultado na issue, junto de um print da janela. Nada ali mostra a chave da VPN nem o IP da sua casa. O registro da janela fica em `%APPDATA%\DiscordGoLiveBypass\janela.log`.
 </details>
 
 ### Segurança e risco

@@ -154,3 +154,14 @@ func TestRemoveUserFiles(t *testing.T) {
 		t.Error("apagou arquivo de outro programa")
 	}
 }
+
+// O print da janela vai junto das issues, que são públicas. O IP da VPN ajuda a entender o
+// problema; o que aparece quando ela não funcionou é o da casa da pessoa.
+func TestExitResultNaoMostraOIPDaPessoa(t *testing.T) {
+	if got := exitResult(exitInfo{Country: "US", IP: "203.0.113.57"}); got.IP != "203.0.113.57" || got.Blocked {
+		t.Errorf("pela VPN: %+v", got)
+	}
+	if got := exitResult(exitInfo{Country: "BR", IP: "203.0.113.9"}); got.IP != "" || !got.Blocked {
+		t.Errorf("pelo Brasil: %+v", got)
+	}
+}

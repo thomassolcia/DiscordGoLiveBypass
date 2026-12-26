@@ -79,7 +79,7 @@
     EscolherArquivo: () => espera({ ...arquivo }),
     ConferirSaida: () => {
       switch (op('saida', 'us')) {
-        case 'br': return espera({ country: 'BR', label: 'Brasil (BR)', ip: '203.0.113.9', ms: 31, blocked: true });
+        case 'br': return espera({ country: 'BR', label: 'Brasil (BR)', ip: '', ms: 31, blocked: true });
         case 'erro': return Promise.reject('a resposta demorou demais, a conexao pode estar instavel');
         case 'esperando': return new Promise(() => {});
       }

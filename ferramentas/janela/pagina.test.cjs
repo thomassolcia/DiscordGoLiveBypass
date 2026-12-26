@@ -54,11 +54,12 @@ test('a transmissão só anda no desenho quando existe', () => {
 
 test('servidor que não resolve oferece trocar, e não abrir o Discord', () => {
   for (const html of [
-    painel({}, { saida: { ...saida, country: 'BR', label: 'Brasil (BR)', blocked: true } }),
+    painel({}, { saida: { ...saida, country: 'BR', label: 'Brasil (BR)', ip: '', blocked: true } }),
     painel({ state: 'sem_resposta', error: 'o servidor não está respondendo' }),
   ]) {
     assert.match(html, /class="principal grande" data-acao="abrir-troca"/);
     assert.doesNotMatch(html, /data-acao="abrir-discord"/);
+    assert.doesNotMatch(html, /undefined|> · /);
   }
 });
 

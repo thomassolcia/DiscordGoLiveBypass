@@ -789,13 +789,22 @@ func (a *App) ConferirSaida() (ExitResult, error) {
 	if err != nil {
 		return ExitResult{}, errors.New(DescribeNetwork(err))
 	}
-	return ExitResult{
+	return exitResult(exit), nil
+}
+
+// exitResult deixa de fora o IP de quem ainda aparece no Brasil: é o da própria pessoa, e a
+// janela costuma ir em print para uma issue pública.
+func exitResult(exit exitInfo) ExitResult {
+	result := ExitResult{
 		Country: exit.Country,
 		Label:   CountryLabel(exit.Country),
-		IP:      exit.IP,
 		Ms:      exit.Latency.Milliseconds(),
 		Blocked: exit.Country == "BR",
-	}, nil
+	}
+	if !result.Blocked {
+		result.IP = exit.IP
+	}
+	return result
 }
 
 // Com o túnel sempre ligado, abrir o Discord é só abrir: ele já nasce passando pelo túnel.

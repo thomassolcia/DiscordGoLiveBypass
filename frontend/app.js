@@ -344,7 +344,7 @@ function caminhos(st, saida) {
         tunel.info = esc(saida.erro);
       } else {
         tunel.destino = esc(saida.label.replace(/ \(\w+\)$/, ''));
-        tunel.info = `${esc(saida.ip)} · ${saida.ms} ms`;
+        tunel.info = `${saida.ip ? `${esc(saida.ip)} · ` : ''}${saida.ms} ms`;
         if (saida.blocked) tunel.classe = 'tunel falho';
       }
       if (st.discord_outside?.length && !saida?.blocked) {
