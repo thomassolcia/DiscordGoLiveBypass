@@ -106,22 +106,40 @@ foreach ($a in $amostras) {
 # As amostras acima so provam que a lista de faixas cobre o que ja se conhecia. O log do
 # proprio Discord diz a que servidor de midia ele conectou de verdade, e foi por ele que
 # apareceu a mudanca da voz para a Cloudflare, quando todas as amostras estavam verdes.
-$ultimoLog = Get-ChildItem -Path (Join-Path $env:APPDATA 'discord*\logs\renderer_js.log') -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($ultimoLog) {
-    $conexoes = Select-String -LiteralPath $ultimoLog.FullName -Pattern '\[Connection\((default|stream)\)\] Creating connection to (\d+\.\d+\.\d+\.\d+):\d+'
-    $mostrou = $false
-    foreach ($tipo in 'default', 'stream') {
-        $ultima = $conexoes | Where-Object { $_.Matches[0].Groups[1].Value -eq $tipo } | Select-Object -Last 1
-        if (-not $ultima) { continue }
-        if (-not $mostrou) {
-            Write-Host ''
-            Write-Host '  Ultimos servidores de midia no registro do Discord:'
-            $mostrou = $true
+#
+# O cliente antigo escreve o renderer_js.log e diz se a conexao e da voz ou de uma
+# transmissao. O Phoenix escreve o libdiscord.log e nao diz: ali a primeira conexao depois de
+# entrar na chamada e a voz, e as outras sao transmissoes.
+$ultimoLog = @(
+    Get-ChildItem -Path (Join-Path $env:APPDATA 'discord*\logs\renderer_js.log') -ErrorAction SilentlyContinue
+    Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Discord*\phoenix\logs\libdiscord.log') -ErrorAction SilentlyContinue
+) | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$midia = @{}
+if ($ultimoLog -and $ultimoLog.Name -eq 'libdiscord.log') {
+    foreach ($achada in Select-String -LiteralPath $ultimoLog.FullName -SimpleMatch 'media transport: first packet', '"call_timeline"') {
+        $evento = try { $achada.Line | ConvertFrom-Json } catch { $null }
+        if (-not $evento) { continue }
+        if ($evento.message -eq 'call_timeline') {
+            if ($evento.fields.phase -eq 'join') { $midia = @{} }
+        } elseif ("$($evento.fields.remote)" -match '^(\d+\.\d+\.\d+\.\d+):\d+$') {
+            $tipo = if ($midia.default -and $midia.default.Ip -ne $matches[1]) { 'stream' } else { 'default' }
+            $midia[$tipo] = @{ Ip = $matches[1]; Quando = ([datetime]$evento.timestamp).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') }
         }
-        $ip = $ultima.Matches[0].Groups[2].Value
-        $quando = if ($ultima.Line -match '^\[([\d-]+ [\d:]+)') { $matches[1] } else { '?' }
-        $interface = Interface $ip
+    }
+} elseif ($ultimoLog) {
+    foreach ($achada in Select-String -LiteralPath $ultimoLog.FullName -Pattern '\[Connection\((default|stream)\)\] Creating connection to (\d+\.\d+\.\d+\.\d+):\d+') {
+        $grupos = $achada.Matches[0].Groups
+        $quando = if ($achada.Line -match '^\[([\d-]+ [\d:]+)') { $matches[1] } else { '?' }
+        $midia[$grupos[1].Value] = @{ Ip = $grupos[2].Value; Quando = $quando }
+    }
+}
+if ($midia.Count) {
+    Write-Host ''
+    Write-Host "  Ultimos servidores de midia no registro do Discord ($($ultimoLog.Name)):"
+    foreach ($tipo in 'default', 'stream') {
+        $ultima = $midia[$tipo]
+        if (-not $ultima) { continue }
+        $interface = Interface $ultima.Ip
         $noTunel = $interface -eq $nome
         if ($tipo -eq 'default') {
             $rotulo = 'voz'
@@ -133,7 +151,7 @@ if ($ultimoLog) {
             $cor = if (-not $aberta) { 'Gray' } elseif ($noTunel) { 'Green' } else { 'Red' }
             if (-not $aberta) { $interface = "$interface, sem transmissao aberta agora" }
         }
-        Linha $rotulo "$ip, $interface ($quando)" $cor
+        Linha $rotulo "$($ultima.Ip), $interface ($($ultima.Quando))" $cor
     }
 }
 
