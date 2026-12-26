@@ -21,15 +21,25 @@ func meuSID(t *testing.T) *windows.SID {
 	return sid
 }
 
-// Os testes rodam sem administrador, então aqui o dono confiável é quem está rodando. No
-// programa são só o sistema e os administradores.
+// Os testes não rodam como o sistema, então aqui o dono confiável é quem está rodando. Os
+// administradores entram porque são eles os donos do que uma sessão elevada cria, e a CI é
+// uma. No programa são só o sistema e os administradores.
+func donosDoTeste(t *testing.T) []*windows.SID {
+	t.Helper()
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []*windows.SID{meuSID(t), admins}
+}
+
 func TestSecureDirCriaEProtege(t *testing.T) {
 	eu := meuSID(t)
 	sddl := "D:PAI(A;OICI;FA;;;" + eu.String() + ")"
 	dir := filepath.Join(t.TempDir(), "dados")
 
 	for _, vez := range []string{"criando", "já existente"} {
-		if err := secureDir(dir, sddl, []*windows.SID{eu}); err != nil {
+		if err := secureDir(dir, sddl, donosDoTeste(t)); err != nil {
 			t.Fatalf("%s: %v", vez, err)
 		}
 		sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
@@ -82,7 +92,7 @@ func TestSecureDirNaoSegueAtalho(t *testing.T) {
 	}
 	antes, _ := windows.GetNamedSecurityInfo(alvo, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 
-	if err := secureDir(dir, "D:PAI(A;OICI;FA;;;"+eu.String()+")", []*windows.SID{eu}); err != nil {
+	if err := secureDir(dir, "D:PAI(A;OICI;FA;;;"+eu.String()+")", donosDoTeste(t)); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(dir, "wireguard.conf"), []byte("chave"), 0o600)
@@ -132,7 +142,7 @@ func TestRenewDirNaoReaproveitaAPasta(t *testing.T) {
 
 	// Sem pasta nenhuma ainda, e com um arquivo de mesmo nome por perto, que não é dela.
 	os.WriteFile(filepath.Join(base, serviceConfName), []byte("de outro programa"), 0o600)
-	if err := renewDir(dir, sddl, []*windows.SID{eu}, keep); err != nil {
+	if err := renewDir(dir, sddl, donosDoTeste(t), keep); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(base, serviceConfName)); err != nil {
@@ -144,7 +154,7 @@ func TestRenewDirNaoReaproveitaAPasta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := renewDir(dir, sddl, []*windows.SID{eu}, keep); err != nil {
+	if err := renewDir(dir, sddl, donosDoTeste(t), keep); err != nil {
 		t.Fatal(err)
 	}
 	depois, err := dirIdentity(dir)
