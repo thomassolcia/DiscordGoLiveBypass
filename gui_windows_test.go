@@ -72,3 +72,31 @@ func TestStopTunnel(t *testing.T) {
 		}
 	}
 }
+
+// Com o túnel desligado, o X perguntava se era para desligar o túnel.
+func TestCloseDecision(t *testing.T) {
+	estado := func(temConf, ligado bool) AppState {
+		return AppState{ServiceRunning: true, Status: &ServiceStatus{HasConf: temConf, Enabled: ligado}}
+	}
+	for name, c := range map[string]struct {
+		state  AppState
+		chosen string
+		tray   bool
+		espera string
+	}{
+		"nada instalado":                    {AppState{}, closeTray, true, closeNow},
+		"sem arquivo":                       {estado(false, false), closeAsk, true, closeNow},
+		"ligado, sem escolha":               {estado(true, true), closeAsk, true, closeAsk},
+		"ligado, desligar sempre":           {estado(true, true), closeStop, true, closeStop},
+		"ligado, bandeja sempre":            {estado(true, true), closeTray, true, closeTray},
+		"bandeja sempre, mas sem bandeja":   {estado(true, true), closeTray, false, closeAsk},
+		"desligado, sem escolha":            {estado(true, false), closeAsk, true, closeNow},
+		"desligado, desligar sempre":        {estado(true, false), closeStop, true, closeNow},
+		"desligado, bandeja sempre":         {estado(true, false), closeTray, true, closeTray},
+		"desligado, bandeja que não existe": {estado(true, false), closeTray, false, closeNow},
+	} {
+		if got := closeDecision(c.state, c.chosen, c.tray); got != c.espera {
+			t.Errorf("%s: %s, queria %s", name, got, c.espera)
+		}
+	}
+}

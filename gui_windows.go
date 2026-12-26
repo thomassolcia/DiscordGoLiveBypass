@@ -106,6 +106,7 @@ const (
 	closeAsk  = "perguntar"
 	closeTray = "bandeja"
 	closeStop = "parar"
+	closeNow  = "fechar"
 )
 
 func prefsPath() string {
@@ -305,23 +306,38 @@ func configured(state AppState) bool {
 	return state.ServiceRunning && state.Status != nil && state.Status.HasConf
 }
 
-// beforeClose decide o que o X faz. Sem túnel configurado não há o que perguntar; com
-// ele, a página pergunta se a pessoa quer deixar o app na bandeja ou desligar o túnel, a
-// menos que ela já tenha escolhido de vez.
+// closeDecision diz o que o X faz. Sem túnel ligado não há o que perguntar nem o que
+// desligar, e a janela só fecha. Com ele, vale o que a pessoa já escolheu de vez.
+func closeDecision(state AppState, chosen string, hasTray bool) string {
+	if !configured(state) {
+		return closeNow
+	}
+	if chosen == closeTray && hasTray {
+		return closeTray
+	}
+	if !state.Status.Enabled {
+		return closeNow
+	}
+	if chosen == closeStop {
+		return closeStop
+	}
+	return closeAsk
+}
+
 func (a *App) beforeClose(ctx context.Context) bool {
 	a.mu.Lock()
 	quitting, state, tray := a.quitting, a.last, a.tray
 	a.mu.Unlock()
-	if quitting || !configured(state) {
+	if quitting {
 		return false
 	}
 
-	switch loadPrefs().CloseAction {
+	switch closeDecision(state, loadPrefs().CloseAction, tray != nil) {
+	case closeNow:
+		return false
 	case closeTray:
-		if tray != nil {
-			a.hideToTray()
-			return true
-		}
+		a.hideToTray()
+		return true
 	case closeStop:
 		// A janela fecha quando o túnel terminar de desligar. Esperar aqui a deixaria travada,
 		// e fechar sem esperar esconderia uma falha: o túnel continuaria ligado sem ninguém ver.
