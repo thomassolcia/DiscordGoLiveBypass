@@ -4,6 +4,9 @@ package main
 
 import (
 	"errors"
+	"log"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -122,5 +125,32 @@ func TestStateLabelComDiscordForaDoTunel(t *testing.T) {
 	state.Status.Outside = []string{"Discord Canary"}
 	if got := stateLabel(state); got != "reinicie o Discord Canary" {
 		t.Errorf("fora do túnel: %q", got)
+	}
+}
+
+// Depois de desinstalar, a chave que a 2.0 guardava continuava na pasta da pessoa.
+func TestRemoveUserFiles(t *testing.T) {
+	roaming, local := t.TempDir(), t.TempDir()
+	t.Setenv("AppData", roaming)
+	t.Setenv("LocalAppData", local)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	conf, err := storedConfPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Dir(conf), 0o700)
+	os.WriteFile(conf, []byte("chave"), 0o600)
+	os.WriteFile(filepath.Join(local, "de-outro-programa.txt"), nil, 0o600)
+	openGUILog()
+	changePrefs(func(p *Prefs) { p.Theme = themeDark })
+
+	removeUserFiles()
+	for _, dir := range []string{filepath.Dir(prefsPath()), filepath.Dir(conf)} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s ficou: %v", dir, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(local, "de-outro-programa.txt")); err != nil {
+		t.Error("apagou arquivo de outro programa")
 	}
 }

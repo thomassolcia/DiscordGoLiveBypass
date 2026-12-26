@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -221,8 +222,8 @@ func (a *App) startup(ctx context.Context) {
 		}
 	})
 
-	tray, err := startTray("DiscordGoLiveBypass", a.MostrarJanela, a.trayMenu)
 	closeOtherVersions()
+	tray, err := startTray("DiscordGoLiveBypass", a.MostrarJanela, a.trayMenu)
 	if err != nil {
 		log.Printf("sem ícone na bandeja, minimizar fica como no Windows: %v", err)
 	} else {
@@ -865,9 +866,28 @@ func (a *App) Desinstalar() error {
 	if err := userStartup.set(false, ""); err != nil {
 		log.Printf("entrada do Iniciar do Windows: %v", err)
 	}
+	removeUserFiles()
 	a.quit()
 	return nil
 }
+
+// removeUserFiles apaga o que é desta pessoa: as escolhas da janela, o registro dela, a página
+// de verificação do Proton e o arquivo da VPN que a 2.0 guardava, com a chave. A remoção
+// elevada não mexe aqui, porque pode estar rodando em outra conta.
+func removeUserFiles() {
+	log.SetOutput(io.Discard)
+	if guiLog != nil {
+		guiLog.Close()
+	}
+	if path := prefsPath(); path != "" {
+		os.RemoveAll(filepath.Dir(path))
+	}
+	if dir, err := dataDir(); err == nil {
+		os.RemoveAll(dir)
+	}
+}
+
+var guiLog *os.File
 
 // O registro da janela fica na pasta do usuário, ao lado das preferências: é o que dá para
 // pedir num relato quando algo da janela falha, já que ela não tem console.
@@ -882,6 +902,7 @@ func openGUILog() {
 		os.Rename(logPath, logPath+".1")
 	}
 	if file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		guiLog = file
 		log.SetOutput(file)
 		log.SetFlags(log.Ldate | log.Ltime)
 	}
