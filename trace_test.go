@@ -6,24 +6,6 @@ import (
 	"time"
 )
 
-func TestParseExcluded(t *testing.T) {
-	got := ParseExcluded(" br , AR, x, 123, ")
-	want := map[string]bool{"BR": true, "AR": true}
-
-	if len(got) != len(want) {
-		t.Fatalf("ParseExcluded = %v, queria %v", got, want)
-	}
-	for code := range want {
-		if !got[code] {
-			t.Errorf("faltou %s em %v", code, got)
-		}
-	}
-
-	if empty := ParseExcluded(""); len(empty) != 0 {
-		t.Errorf("ParseExcluded(\"\") = %v, queria vazio", empty)
-	}
-}
-
 // Resposta real do location-metadata em outubro de 2026.
 func TestParseLocation(t *testing.T) {
 	body := `{"consent_required":false,"country_code":"us","promotional_email_opt_in":{"required":true,"pre_checked":true}}`

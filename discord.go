@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,42 +26,10 @@ var channels = map[string]Channel{
 
 var channelOrder = []string{"stable", "ptb", "canary"}
 
-func LookupChannel(key string) (Channel, error) {
-	channel, ok := channels[strings.ToLower(strings.TrimSpace(key))]
-	if !ok {
-		return Channel{}, fmt.Errorf("canal desconhecido %q, use auto, stable, ptb ou canary", key)
-	}
-	return channel, nil
-}
-
-func DetectChannel() (Channel, string, error) {
-	var checked []string
-	for _, key := range channelOrder {
-		channel := channels[key]
-		binary, err := LocateDiscord(channel)
-		if err == nil {
-			return channel, binary, nil
-		}
-		checked = append(checked, channel.Friendly)
-	}
-
-	return Channel{}, "", fmt.Errorf("nao achei nenhum Discord instalado. Procurei por %s dentro de %%LOCALAPPDATA%%. Se o seu esta em outro lugar, aponte com -exe", strings.Join(checked, ", "))
-}
-
-func ChannelForBinary(binary string) Channel {
-	name := filepath.Base(binary)
-	for _, key := range channelOrder {
-		if strings.EqualFold(name, channels[key].Binary) {
-			return channels[key]
-		}
-	}
-	return Channel{Key: "custom", Binary: name, Friendly: name}
-}
-
 // Ordenar as pastas como texto colocaria app-1.0.998 na frente de app-1.0.9184, e o
 // launcher abriria uma versão que o updater já aposentou.
 func versionOf(name string) []int {
-	raw := strings.TrimPrefix(name, "app-")
+	raw := strings.TrimPrefix(strings.TrimPrefix(name, "app-"), "phoenix-")
 	var parts []int
 	for _, piece := range strings.Split(raw, ".") {
 		number, err := strconv.Atoi(piece)
@@ -81,59 +50,89 @@ func newerThan(a, b []int) bool {
 	return len(a) > len(b)
 }
 
-// Aponta para o Discord.exe dentro de app-<versão>, e não para o Update.exe da raiz: é pelo
-// nome desse binário que o túnel acompanha se o Discord continua aberto.
-func LocateDiscord(channel Channel) (string, error) {
+// launchTarget é como abrir o Discord do jeito que o menu Iniciar abre: pelo lançador da raiz
+// da instalação, que é quem sabe se a pessoa está no cliente antigo (pastas app-<versão>) ou
+// no Phoenix (pastas phoenix-<versão>). Os dois convivem na mesma instalação, e abrir direto
+// o executável de uma das pastas traria de volta o cliente que a pessoa já deixou.
+func launchTarget(channel Channel) (binary string, args []string, err error) {
 	local := os.Getenv("LOCALAPPDATA")
 	if local == "" {
-		return "", fmt.Errorf("LOCALAPPDATA nao esta definido, informe o caminho com -exe")
+		return "", nil, errors.New("o Windows não informou a pasta onde o Discord fica instalado")
+	}
+	root := filepath.Join(local, channel.Folder)
+	installed := installedBinaries(root, channel.Binary)
+	if len(installed) == 0 {
+		return "", nil, fmt.Errorf("não achei o %s instalado", channel.Friendly)
 	}
 
-	root := filepath.Join(local, channel.Folder)
+	if launcher := filepath.Join(root, channel.Binary); isFile(launcher) {
+		return launcher, nil, nil
+	}
+	// Instalação de antes do lançador na raiz.
+	if updater := filepath.Join(root, "Update.exe"); isFile(updater) {
+		return updater, []string{"--processStart", channel.Binary}, nil
+	}
+	for _, binary := range installed {
+		if complete(filepath.Dir(binary)) {
+			return binary, nil, nil
+		}
+	}
+	return "", nil, fmt.Errorf("a instalação do %s está incompleta, coisa de atualização interrompida. Abra ele uma vez pelo menu Iniciar, deixe terminar de se atualizar e tente de novo", channel.Friendly)
+}
+
+// installedBinaries lista os executáveis das duas gerações, da versão mais nova para a mais
+// velha. Pasta de versão sem o executável é sobra de atualização e não conta.
+func installedBinaries(root, name string) []string {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return "", fmt.Errorf("nao achei a instalacao do %s em %s", channel.Friendly, root)
+		return nil
 	}
-
-	var versions [][]int
-	byVersion := map[string]string{}
+	type install struct {
+		version []int
+		binary  string
+	}
+	var found []install
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "app-") {
+		if !entry.IsDir() || !(strings.HasPrefix(entry.Name(), "app-") || strings.HasPrefix(entry.Name(), "phoenix-")) {
 			continue
 		}
-
-		binary := filepath.Join(root, entry.Name(), channel.Binary)
-		if info, err := os.Stat(binary); err != nil || info.IsDir() {
-			continue
-		}
-
-		version := versionOf(entry.Name())
-		if version == nil {
-			continue
-		}
-
-		versions = append(versions, version)
-		byVersion[fmt.Sprint(version)] = binary
-	}
-
-	if len(versions) == 0 {
-		return "", fmt.Errorf("nenhum %s instalado em %s", channel.Binary, root)
-	}
-
-	sort.Slice(versions, func(i, j int) bool { return newerThan(versions[i], versions[j]) })
-	for _, version := range versions {
-		binary := byVersion[fmt.Sprint(version)]
-		if complete(filepath.Dir(binary)) {
-			return binary, nil
+		version, binary := versionOf(entry.Name()), filepath.Join(root, entry.Name(), name)
+		if version != nil && isFile(binary) {
+			found = append(found, install{version, binary})
 		}
 	}
+	sort.SliceStable(found, func(i, j int) bool { return newerThan(found[i].version, found[j].version) })
 
-	return "", fmt.Errorf("achei %s em %s, mas nenhuma versao esta completa. Isso e update interrompido: abra o %s normalmente uma vez, deixe ele terminar de se atualizar e rode de novo", channel.Binary, root, channel.Friendly)
+	binaries := make([]string, len(found))
+	for i, f := range found {
+		binaries[i] = f.binary
+	}
+	return binaries
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// discordToOpen é o Discord que "Abrir o Discord" abre: o que já está aberto, ou o primeiro
+// instalado.
+func discordToOpen() (Channel, error) {
+	if running := RunningChannels(); len(running) > 0 {
+		return running[0], nil
+	}
+	for _, key := range channelOrder {
+		if _, _, err := launchTarget(channels[key]); err == nil {
+			return channels[key], nil
+		}
+	}
+	return Channel{}, errors.New("não achei o Discord instalado neste computador")
 }
 
 // Update interrompido deixa a pasta da versão nova com o executável, mas sem os arquivos que
 // o Chromium precisa para subir. O processo nasce e morre sozinho, então a pasta mais nova
-// não serve só por ser a mais nova.
+// não serve só por ser a mais nova. O Phoenix não usa o Chromium e não tem esses arquivos: a
+// pasta dele só é aberta pelo lançador.
 var runtimeFiles = []string{"icudtl.dat", "resources.pak", "locales"}
 
 func complete(dir string) bool {
@@ -166,20 +165,16 @@ func RunningChannels() []Channel {
 	return open
 }
 
-func Launch(binary string, args []string) (int, error) {
+// Launch abre o canal e solta o processo: o Discord segue vivo depois que a janela fecha.
+func Launch(channel Channel) error {
+	binary, args, err := launchTarget(channel)
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = filepath.Dir(binary)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
 	if err := cmd.Start(); err != nil {
-		return 0, err
+		return fmt.Errorf("não consegui abrir o %s: %v", channel.Friendly, err)
 	}
-
-	pid := cmd.Process.Pid
-	// Solta o handle: o Discord segue vivo depois que o launcher sai.
-	if err := cmd.Process.Release(); err != nil {
-		return pid, err
-	}
-	return pid, nil
+	return cmd.Process.Release()
 }

@@ -25,26 +25,6 @@ type exitInfo struct {
 	Latency time.Duration
 }
 
-func ParseExcluded(raw string) map[string]bool {
-	excluded := map[string]bool{}
-	for _, part := range strings.Split(raw, ",") {
-		code := strings.ToUpper(strings.TrimSpace(part))
-		if len(code) != 2 {
-			continue
-		}
-		valid := true
-		for _, c := range code {
-			if c < 'A' || c > 'Z' {
-				valid = false
-			}
-		}
-		if valid {
-			excluded[code] = true
-		}
-	}
-	return excluded
-}
-
 func parseTrace(body string) (ip, country string) {
 	for _, line := range strings.Split(body, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")

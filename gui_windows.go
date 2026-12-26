@@ -477,15 +477,6 @@ func (a *App) applyStartup(on bool) error {
 	return nil
 }
 
-// O Discord que "Abrir o Discord" abre: o que já está aberto, ou o primeiro instalado.
-func discordToOpen() (Channel, string, error) {
-	if running := RunningChannels(); len(running) > 0 {
-		binary, err := LocateDiscord(running[0])
-		return running[0], binary, err
-	}
-	return DetectChannel()
-}
-
 func (a *App) Estado() AppState {
 	state := AppState{Version: version, DiscordOpen: []string{}}
 	state.Installed, state.ServiceRunning = serviceInstalled()
@@ -512,7 +503,7 @@ func (a *App) Estado() AppState {
 	for _, channel := range RunningChannels() {
 		state.DiscordOpen = append(state.DiscordOpen, channel.Friendly)
 	}
-	if channel, _, err := discordToOpen(); err == nil {
+	if channel, err := discordToOpen(); err == nil {
 		state.Discord = channel.Friendly
 	}
 
@@ -730,14 +721,11 @@ func (a *App) ConferirSaida() (ExitResult, error) {
 // Com o túnel sempre ligado, abrir o Discord é só abrir: ele já nasce passando pelo túnel.
 // Se ele já estiver aberto, abrir de novo traz a janela dele para a frente.
 func (a *App) AbrirDiscord() (string, error) {
-	channel, binary, err := discordToOpen()
+	channel, err := discordToOpen()
 	if err != nil {
-		return "", errors.New("não achei o Discord instalado neste computador")
+		return "", err
 	}
-	if _, err := Launch(binary, nil); err != nil {
-		return "", fmt.Errorf("não consegui abrir o %s: %v", channel.Friendly, err)
-	}
-	return channel.Friendly, nil
+	return channel.Friendly, Launch(channel)
 }
 
 // O Discord aberto antes do túnel mantém as conexões que já tinha pela rota antiga até
@@ -745,8 +733,8 @@ func (a *App) AbrirDiscord() (string, error) {
 func (a *App) ReiniciarDiscord() ([]string, error) {
 	var restarted []string
 	for _, channel := range RunningChannels() {
-		binary, err := LocateDiscord(channel)
-		if err != nil {
+		// Antes de fechar, a certeza de que dá para abrir de novo.
+		if _, _, err := launchTarget(channel); err != nil {
 			return restarted, err
 		}
 		if err := Terminate(channel); err != nil {
@@ -758,8 +746,8 @@ func (a *App) ReiniciarDiscord() ([]string, error) {
 		// O Windows demora um pouco para soltar a trava de instância única. Abrir em cima
 		// disso faz o processo novo se achar duplicado e sair sozinho.
 		time.Sleep(2 * time.Second)
-		if _, err := Launch(binary, nil); err != nil {
-			return restarted, fmt.Errorf("não consegui abrir o %s: %v", channel.Friendly, err)
+		if err := Launch(channel); err != nil {
+			return restarted, err
 		}
 		restarted = append(restarted, channel.Friendly)
 	}
