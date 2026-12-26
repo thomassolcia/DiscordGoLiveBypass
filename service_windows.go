@@ -179,6 +179,9 @@ func (s *tunnelService) status() ServiceStatus {
 		status.HasConf = true
 		if cfg, err := parseConf(text, "guardado"); err == nil {
 			summary := summarize(cfg, text)
+			if day, ok := confExpiry(text); ok {
+				status.Expires = day.Format("2006-01-02")
+			}
 			status.Server = summary.Server
 			if status.Endpoint == "" {
 				status.Endpoint = summary.Endpoint

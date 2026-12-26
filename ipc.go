@@ -39,6 +39,7 @@ type ServiceStatus struct {
 	Server    string `json:"server,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
 	Mode      string `json:"mode,omitempty"`
+	Expires   string `json:"expires,omitempty"` // último dia do arquivo gerado pelo Proton, AAAA-MM-DD
 	Routes    int    `json:"routes"`
 	Streams   int    `json:"streams"`
 	Handshake int64  `json:"handshake_s"`

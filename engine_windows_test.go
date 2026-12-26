@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkingMode(t *testing.T) {
@@ -21,6 +23,18 @@ func TestWorkingMode(t *testing.T) {
 	} {
 		if got := workingMode(c.pedido, c.log); got != c.quer {
 			t.Errorf("workingMode(%s, %v) = %s, queria %s", c.pedido, c.log, got, c.quer)
+		}
+	}
+}
+
+func TestNoServerMessageDizQuandoVenceu(t *testing.T) {
+	agora := time.Date(2027, 12, 28, 10, 0, 0, 0, time.Local)
+	if msg := noServerMessage("# Valido ate 26/12/2027\n", agora); !strings.Contains(msg, "venceu em 26/12/2027") {
+		t.Errorf("arquivo vencido: %s", msg)
+	}
+	for _, conf := range []string{"# Valido ate 28/12/2027\n", sampleConf} {
+		if msg := noServerMessage(conf, agora); !strings.Contains(msg, "não está respondendo") {
+			t.Errorf("arquivo em dia: %s", msg)
 		}
 	}
 }

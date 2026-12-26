@@ -319,10 +319,17 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			s.State, s.Handshake, s.Rx, s.Tx = state, age, rx, tx
 			s.Error = ""
 			if state == stateNoServer {
-				s.Error = "o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder"
+				s.Error = noServerMessage(text, time.Now())
 			}
 		})
 	}
+}
+
+func noServerMessage(conf string, now time.Time) string {
+	if day, ok := confExpiry(conf); ok && expired(day, now) {
+		return "a configuração do Proton venceu em " + day.Format("02/01/2006") + " e o servidor parou de responder. Troque o arquivo da VPN para o Go Live voltar. O resto do Discord continua funcionando"
+	}
+	return "o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder"
 }
 
 // Sem registro do Discord para ler não há como saber quando uma transmissão abre, e o modo

@@ -188,3 +188,17 @@ func TestNeedsRemoverCopy(t *testing.T) {
 		}
 	}
 }
+
+// O arquivo do Proton diz até quando vale, e a janela precisa saber para avisar antes.
+func TestStatusTrazAValidade(t *testing.T) {
+	dir := t.TempDir()
+	s := &tunnelService{dir: dir, engine: NewEngine()}
+	os.WriteFile(filepath.Join(dir, serviceConfName), []byte("# Valido ate 26/12/2027\n"+sampleConf), 0o600)
+	if got := s.handle(ipcRequest{Cmd: cmdStatus}).Status.Expires; got != "2027-12-26" {
+		t.Errorf("validade = %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, serviceConfName), []byte(sampleConf), 0o600)
+	if got := s.handle(ipcRequest{Cmd: cmdStatus}).Status.Expires; got != "" {
+		t.Errorf("arquivo sem validade = %q", got)
+	}
+}
