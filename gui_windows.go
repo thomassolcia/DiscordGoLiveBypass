@@ -256,6 +256,7 @@ func (a *App) startedFromWindows() {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.clearProton()
 	a.tray.Close()
 }
 
@@ -325,6 +326,21 @@ func closeDecision(state AppState, chosen string, hasTray bool) string {
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
+	return a.closeWith(ctx, loadPrefs().CloseAction)
+}
+
+// exitAction é a escolha do X valendo para o Sair da bandeja. Quem clica em Sair não quer ir
+// para a bandeja, de onde acabou de clicar: com essa escolha guardada, a janela aparecia e
+// sumia de novo, e o programa nunca fechava.
+func exitAction(chosen string) string {
+	if chosen == closeTray {
+		return closeAsk
+	}
+	return chosen
+}
+
+// closeWith devolve true quando a janela continua aberta.
+func (a *App) closeWith(ctx context.Context, chosen string) bool {
 	a.mu.Lock()
 	quitting, state, tray := a.quitting, a.last, a.tray
 	a.mu.Unlock()
@@ -332,7 +348,7 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		return false
 	}
 
-	switch closeDecision(state, loadPrefs().CloseAction, tray != nil) {
+	switch closeDecision(state, chosen, tray != nil) {
 	case closeNow:
 		return false
 	case closeTray:
@@ -399,7 +415,7 @@ func (a *App) PararEFechar(lembrar bool) error {
 // Sair, no menu da bandeja, faz a mesma pergunta que o X, com a janela à mostra.
 func (a *App) Sair() {
 	a.MostrarJanela()
-	if !a.beforeClose(a.ctx) {
+	if !a.closeWith(a.ctx, exitAction(loadPrefs().CloseAction)) {
 		a.quit()
 	}
 }
@@ -410,6 +426,9 @@ func stateLabel(state AppState) string {
 	}
 	switch state.Status.State {
 	case stateOn:
+		if len(state.Status.Outside) > 0 {
+			return "reinicie o " + state.Status.Outside[0]
+		}
 		return "Go Live liberado"
 	case stateConnecting:
 		return "conectando"
@@ -787,11 +806,19 @@ func (a *App) AbrirDiscord() (string, error) {
 	return channel.Friendly, Launch(channel)
 }
 
-// O Discord aberto antes do túnel mantém as conexões que já tinha pela rota antiga até
-// reconectar sozinho. Reiniciar faz tudo passar pelo túnel na hora.
+// O Discord que ficou fora do túnel mantém as conexões que já tinha pela rota antiga até
+// reconectar sozinho. Reiniciar faz tudo passar pelo túnel na hora. Outro Discord aberto, que
+// já está dentro, continua como está.
 func (a *App) ReiniciarDiscord() ([]string, error) {
 	var restarted []string
+	resp, err := callService(ipcRequest{Cmd: cmdStatus}, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
 	for _, channel := range RunningChannels() {
+		if !contains(resp.Status.Outside, channel.Friendly) {
+			continue
+		}
 		// Antes de fechar, a certeza de que dá para abrir de novo.
 		if _, _, err := launchTarget(channel); err != nil {
 			return restarted, err

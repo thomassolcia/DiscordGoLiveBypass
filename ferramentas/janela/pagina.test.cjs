@@ -103,3 +103,41 @@ test('nada do arquivo da VPN vira HTML', () => {
   js(`s.proton = { ...novoProton('proton'), email: ${JSON.stringify(ruim)}, erro: ${JSON.stringify(ruim)}, etapa: 'paises', paises: [{ code: ${JSON.stringify(ruim)}, label: ${JSON.stringify(ruim)}, melhor: ${JSON.stringify(ruim)}, quantos: 1 }] }`);
   assert.doesNotMatch(js('formProton()'), /<img/);
 });
+
+// O painel dizia "Go Live liberado" com o Discord preso na conexão de antes do túnel.
+test('Discord fora do túnel não é Go Live liberado', () => {
+  const html = painel({ discord_outside: ['Discord Canary'] });
+  assert.match(html, /Falta reiniciar o Discord Canary/);
+  assert.match(html, /data-acao="reiniciar"/);
+  assert.match(html, /Esperando o Discord/);
+  assert.doesNotMatch(html, /Go Live liberado/);
+});
+
+test('sem registro do Discord, o painel conta que tudo vai pela VPN', () => {
+  const html = painel({ effective_mode: 'completo' });
+  assert.match(html, /O Discord inteiro<\/b>/);
+  assert.match(html, /Ainda não achei o registro/);
+  assert.match(html, /data-modo="transmissao" aria-checked="true"/);
+});
+
+// Com a verificação do Proton aberta, que leva minutos, os botões da pergunta não faziam nada.
+test('fechar funciona no meio de outra ação', async () => {
+  const js = pagina();
+  js(`desenhar = () => {}; Object.assign(s, { ocupado: 'proton', pedidoFechar: { bandeja: true }, app: {} })`);
+  js(`acoes['fechar-cancelar']()`);
+  assert.equal(js('s.pedidoFechar'), null);
+
+  js(`s.pedidoFechar = { bandeja: false }; pedidos = 0; window.go = { main: { App: { PararEFechar: async () => { pedidos++; throw 'o serviço não respondeu'; } } } }`);
+  const fim = js(`acoes['fechar-parar']()`);
+  assert.equal(js('s.desligando'), true);
+  await fim;
+  assert.equal(js('pedidos'), 1);
+  assert.equal(js('s.desligando'), false);
+  assert.match(js('modalFechar()'), /O serviço não respondeu/);
+});
+
+test('uma janela por cima de cada vez', () => {
+  const js = pagina();
+  js(`Object.assign(s, { troca: true, pedidoFechar: { bandeja: true } })`);
+  assert.doesNotMatch(js('modalFechar() || modalTroca()'), /titulo-troca/);
+});

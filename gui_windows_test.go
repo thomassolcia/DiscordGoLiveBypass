@@ -100,3 +100,27 @@ func TestCloseDecision(t *testing.T) {
 		}
 	}
 }
+
+// Com "ir para a bandeja" guardado para o X, o Sair do ícone mostrava a janela, escondia de
+// novo e o programa nunca fechava.
+func TestSairNaoVoltaParaABandeja(t *testing.T) {
+	for _, ligado := range []bool{true, false} {
+		state := AppState{ServiceRunning: true, Status: &ServiceStatus{HasConf: true, Enabled: ligado}}
+		for _, chosen := range []string{closeAsk, closeTray, closeStop} {
+			if got := closeDecision(state, exitAction(chosen), true); got == closeTray {
+				t.Errorf("ligado=%v, %s: Sair foi para a bandeja", ligado, chosen)
+			}
+		}
+	}
+}
+
+func TestStateLabelComDiscordForaDoTunel(t *testing.T) {
+	state := AppState{Status: &ServiceStatus{HasConf: true, State: stateOn}}
+	if got := stateLabel(state); got != "Go Live liberado" {
+		t.Errorf("tudo no túnel: %q", got)
+	}
+	state.Status.Outside = []string{"Discord Canary"}
+	if got := stateLabel(state); got != "reinicie o Discord Canary" {
+		t.Errorf("fora do túnel: %q", got)
+	}
+}

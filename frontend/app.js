@@ -16,7 +16,6 @@ const s = {
   conferidoEm: 0,
   ocupado: '',
   erro: '',
-  avisoDiscord: false,
   versaoNova: '',
   confirmandoRemocao: false,
   troca: false,
@@ -129,7 +128,6 @@ async function atualizar() {
     s.saida = null;
     s.conferidoEm = 0;
   }
-  if (!s.app?.discord_open?.length) s.avisoDiscord = false;
   desenhar();
 }
 
@@ -164,12 +162,10 @@ async function acao(nome, fn) {
 
 // Com o túnel recém-ligado: um Discord fechado é aberto, se a pessoa quiser, e um Discord
 // que já estava aberto ganha o aviso para reiniciar. Fechar sozinho poderia derrubar uma call.
+// Um Discord já aberto fica como está: se ele não entrar no túnel, o serviço percebe e o
+// painel pede para reiniciar.
 async function depoisDeLigar(discordAberto) {
-  if (discordAberto) {
-    s.avisoDiscord = true;
-  } else if (s.prefs.abrir_discord) {
-    await go().AbrirDiscord().catch(() => {});
-  }
+  if (!discordAberto && s.prefs.abrir_discord) await go().AbrirDiscord().catch(() => {});
 }
 
 // Com o túnel já configurado, um arquivo escolhido ou arrastado abre a troca de servidor.
@@ -326,8 +322,11 @@ function caminhoDireto(origem) {
   return caminho({ classe: 'direto', origem, detalhe: 'e o resto do computador', destino: 'Sua conexão', info: 'sem atraso a mais' });
 }
 
+// Sem registro do Discord para ler, o serviço leva tudo pela VPN mesmo com o outro modo escolhido.
+const modoEmUso = (st) => st.effective_mode || st.mode;
+
 function caminhos(st, saida) {
-  const completo = st.mode === 'completo';
+  const completo = modoEmUso(st) === 'completo';
   const tunel = {
     classe: 'tunel',
     origem: completo ? 'O Discord inteiro' : 'Go Live',
@@ -347,6 +346,11 @@ function caminhos(st, saida) {
         tunel.destino = esc(saida.label.replace(/ \(\w+\)$/, ''));
         tunel.info = `${esc(saida.ip)} · ${saida.ms} ms`;
         if (saida.blocked) tunel.classe = 'tunel falho';
+      }
+      if (st.discord_outside?.length && !saida?.blocked) {
+        tunel.classe = 'tunel abrindo';
+        tunel.destino = 'Esperando o Discord';
+        tunel.info = 'ele entra quando reiniciar';
       }
       if (st.streams > 0) tunel.classe += ' passando';
       break;
@@ -416,11 +420,7 @@ function telaInicial() {
 
 // O que dizer de cada estado. O detalhe já vem pronto para a página.
 function resumoEstado(st) {
-  // Um Discord aberto antes do túnel precisa reiniciar. O aviso entra no lugar da frase do
-  // estado e o botão principal vira o de reiniciar, sem o cartão crescer.
-  const abertos = s.app.discord_open || [];
-  const nome = abertos.length === 1 ? abertos[0] : 'Discord';
-  const reiniciar = st.state === 'ligado' && s.avisoDiscord && abertos.length > 0 && !s.saida?.blocked;
+  const fora = st.discord_outside || [];
 
   switch (st.state) {
     case 'ligado':
@@ -428,9 +428,10 @@ function resumoEstado(st) {
         return { classe: 'alerta', simbolo: 'alerta', titulo: 'O Discord ainda vê o Brasil', trocar: true,
           detalhe: 'Este servidor não tirou você do Brasil. Troque por outro.' };
       }
-      if (reiniciar) {
-        return { classe: 'ok', simbolo: 'check', titulo: 'Go Live liberado', reiniciar: nome,
-          detalhe: `<span class="atencao-texto">O ${esc(nome)} já estava aberto. Reinicie para ele entrar no túnel.</span>` };
+      if (fora.length) {
+        const nome = fora.length === 1 ? fora[0] : 'Discord';
+        return { classe: 'alerta', simbolo: 'recarregar', titulo: `Falta reiniciar o ${esc(nome)}`, reiniciar: nome,
+          detalhe: 'Ele já estava conectado antes do túnel e continua sem Go Live.' };
       }
       return { classe: 'ok', simbolo: 'check', titulo: 'Go Live liberado',
         detalhe: Date.now() - s.modoTrocadoEm < 120000
@@ -495,7 +496,9 @@ function cartaoConfig(st) {
   const completo = st.mode === 'completo';
   let linhas = '';
   if (st.mode) {
-    linhas += ajuste('Pela VPN', completo
+    linhas += ajuste('Pela VPN', modoEmUso(st) !== st.mode
+      ? 'Ainda não achei o registro do Discord nesta conta. Até ele aparecer, tudo vai pela VPN.'
+      : completo
       ? 'A câmera funciona, mas a voz atrasa mais.'
       : 'Voz sem atraso, mas a câmera não abre para quem assiste.', `<span class="segmentos" role="radiogroup" aria-label="Pela VPN">
         <button role="radio" data-modo="transmissao" aria-checked="${!completo}" ${ocupado}>Só o Go Live</button>
@@ -541,7 +544,7 @@ function cartaoServidor(st) {
         ${par('Última resposta', st.handshake_s < 0 ? 'nenhuma ainda' : `há ${st.handshake_s} s`)}
         ${par('Recebido', bytes(st.rx))}
         ${par('Enviado', bytes(st.tx))}
-        ${st.mode === 'transmissao' ? par('Transmissões agora', st.streams || 0) : ''}
+        ${modoEmUso(st) === 'transmissao' ? par('Transmissões agora', st.streams || 0) : ''}
         ${par('Rotas no túnel', st.routes)}
       </div>
     </section>`;
@@ -606,7 +609,6 @@ function modalFechar() {
   }
   const pedido = s.pedidoFechar;
   if (!pedido) return '';
-  const ocupado = s.ocupado === 'fechar' ? 'disabled' : '';
   return `<div class="fundo-modal" data-acao="fechar-cancelar" data-chave="modal-fechar">
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="titulo-fechar">
         <h2 id="titulo-fechar">Fechar o DiscordGoLiveBypass?</h2>
@@ -615,8 +617,8 @@ function modalFechar() {
           : 'Com o túnel desligado, o Discord volta para a sua conexão, sem Go Live.'}</p>
         ${s.erro ? faixaErro(s.erro, 'erro-fechar') : ''}
         <div class="acoes">
-          ${pedido.bandeja ? `<button class="principal grande" data-acao="fechar-bandeja" ${ocupado}>Deixar na bandeja</button>` : ''}
-          <button class="grande perigo-cheio" data-acao="fechar-parar" ${ocupado}>${s.ocupado === 'fechar' ? 'Desligando…' : 'Desligar o túnel e fechar'}</button>
+          ${pedido.bandeja ? `<button class="principal grande" data-acao="fechar-bandeja">Deixar na bandeja</button>` : ''}
+          <button class="grande perigo-cheio" data-acao="fechar-parar">Desligar o túnel e fechar</button>
         </div>
         <div class="rodape-modal">
           ${marcar('data-lembrar', s.lembrarFechar, 'Não perguntar de novo')}
@@ -635,7 +637,8 @@ function desenhar() {
   document.getElementById('versao').textContent = s.app.version;
   aplicar(tela, configurado() ? painel() : telaInicial());
   aplicar(rodape, desenharRodape());
-  aplicar(sobreposicao, modalTroca() + modalFechar());
+  // Uma por vez: fechar no meio da troca de servidor mostra a pergunta, e a troca volta depois.
+  aplicar(sobreposicao, modalFechar() || modalTroca());
   cuidarDoFoco();
 }
 
@@ -792,7 +795,6 @@ const acoes = {
   },
   reiniciar: () => acao('reiniciar', async () => {
     await go().ReiniciarDiscord();
-    s.avisoDiscord = false;
     s.modoTrocadoEm = 0;
   }),
   atualizar: () => acao('atualizar', () => go().Atualizar()),
@@ -808,12 +810,22 @@ const acoes = {
     await go().FecharParaBandeja(lembrar);
     if (lembrar) s.prefs = await go().Preferencias();
   },
-  'fechar-parar': () => acao('fechar', async () => {
-    await go().PararEFechar(s.lembrarFechar);
-    s.pedidoFechar = null;
-  }),
+  // Fora do acao(): fechar não espera um login do Proton ou uma instalação terminar.
+  'fechar-parar': async () => {
+    if (s.desligando) return;
+    s.desligando = true;
+    s.erro = '';
+    desenhar();
+    try {
+      await go().PararEFechar(s.lembrarFechar);
+      s.pedidoFechar = null;
+    } catch (e) {
+      s.erro = String(e);
+    }
+    s.desligando = false;
+    desenhar();
+  },
   'fechar-cancelar': () => {
-    if (s.ocupado) return;
     s.pedidoFechar = null;
     s.lembrarFechar = false;
     s.erro = '';
@@ -824,7 +836,6 @@ const acoes = {
     const p = s.proton;
     const resposta = await go().ProtonEntrar({ email: p.email, senha: p.senha, codigo: p.codigo });
     if (resposta.etapa === 'codigo') {
-      if (p.etapa === 'codigo' && p.codigo) p.erro = 'código de verificação incorreto ou vencido, confira no aplicativo e tente de novo';
       p.etapa = 'codigo';
       return;
     }

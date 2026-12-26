@@ -10,7 +10,8 @@
 //   validade=dias               quanto falta para o arquivo do Proton vencer
 //   tema=claro|escuro           versao=v9.9.9 mostra o aviso de versão nova
 //   servico=antigo|parado       erro=texto
-//   discord=aberto              Discord já aberto quando o túnel liga
+//   discord=aberto|fora         fora: conectado antes do túnel, precisa reiniciar
+//   registro=falta              sem registro do Discord, tudo vai pela VPN
 //   abrir=troca|proton|codigo|paises|verificacao|fechar|desligando|remover
 (() => {
   const q = new URLSearchParams(location.search);
@@ -35,7 +36,7 @@
       installed: painel,
       service_running: painel && !parado,
       needs_update: op('servico') === 'antigo',
-      discord_open: op('discord') === 'aberto' ? ['Discord Canary'] : [],
+      discord_open: op('discord') ? ['Discord Canary'] : [],
       discord: 'Discord',
       error: '',
       status: painel && !parado ? {
@@ -43,6 +44,8 @@
         enabled: estado !== 'desligado',
         has_conf: true,
         state: estado,
+        discord_outside: op('discord') === 'fora' ? ['Discord Canary'] : undefined,
+        effective_mode: op('registro') === 'falta' ? 'completo' : undefined,
         error: q.get('erro') ?? erros[estado] ?? '',
         server: 'US-FREE#57',
         endpoint: '203.0.113.57:51820',
