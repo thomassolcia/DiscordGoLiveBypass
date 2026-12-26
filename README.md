@@ -4,7 +4,7 @@
 
 # DiscordGoLiveBypass
 
-**Passa o Go Live do Discord por uma VPN fora do Brasil e deixa a voz e as mensagens na sua conexão.**
+**Passa o Go Live do Discord por uma VPN fora do Brasil e deixa a voz, as imagens e o resto do computador na sua conexão.**
 
 [![Versão](https://img.shields.io/github/v/release/thomassolcia/DiscordGoLiveBypass?style=flat-square&label=vers%C3%A3o&color=5865F2)](../../releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/thomassolcia/DiscordGoLiveBypass/total?style=flat-square&label=downloads&color=5865F2)](../../releases)
@@ -23,7 +23,7 @@ Você abre o programa, entra com a sua conta gratuita do Proton VPN ou escolhe u
   <img src="docs/janela-clara.png" alt="A mesma janela no tema claro" width="49%">
 </p>
 
-> **Windows 10 e 11.** Por padrão, só o gateway e a API do Discord e as transmissões mudam de rota. A voz da chamada, as mensagens, os anexos, o jogo que você está transmitindo e o resto do computador continuam na sua conexão normal. Quem precisa da câmera pode pôr o Discord inteiro no túnel, com a voz mais lenta. O servidor de saída é o da sua VPN, então a confiança que vale é a que você tem nela.
+> **Windows 10 e 11.** Por padrão, só o gateway e a API do Discord, por onde passa também o texto das mensagens, e as transmissões mudam de rota. A voz da chamada, as imagens, os anexos, o jogo que você está transmitindo e o resto do computador continuam na sua conexão normal. Quem precisa da câmera pode pôr o Discord inteiro no túnel, com a voz mais lenta. O servidor de saída é o da sua VPN, então a confiança que vale é a que você tem nela.
 
 ## Por que o Go Live parou de funcionar
 
@@ -45,7 +45,7 @@ No começo de setembro o Discord passou a recusar essa combinação. A transmiss
 
 Desde a 2.0, o programa liga um túnel WireGuard e põe nele as faixas de IP do Discord: gateway, API, CDN e os servidores de voz e vídeo. Tudo o que o Discord faz sai pelo mesmo IP de fora, UDP incluso. A 2.1 manteve o túnel e trocou a janela preta por um aplicativo de verdade.
 
-Levar o Discord inteiro tinha um preço. A voz ia até o servidor da VPN e voltava, e com o Proton gratuito, que sai nos Estados Unidos, a chamada passava de 200 ms. Pior: o Discord escolhe a região da chamada pelo IP de quem pergunta, então quem estava no Brasil caía num servidor de Seattle. Nos testes da 2.2, a transmissão abriu para quem assistia com só o gateway, a API e a conexão da própria transmissão saindo pela VPN. Por isso, agora é só isso que passa pelo túnel. A voz, as mensagens, os anexos e o teste de latência voltam para a sua conexão, e a chamada volta para um servidor do Brasil. A câmera é a exceção, e está explicada em [Só o Go Live ou o Discord inteiro](#só-o-go-live-ou-o-discord-inteiro).
+Levar o Discord inteiro tinha um preço. A voz ia até o servidor da VPN e voltava, e com o Proton gratuito, que sai nos Estados Unidos, a chamada passava de 200 ms. Pior: o Discord escolhe a região da chamada pelo IP de quem pergunta, então quem estava no Brasil caía num servidor de Seattle. Nos testes da 2.2, a transmissão abriu para quem assistia com só o gateway, a API e a conexão da própria transmissão saindo pela VPN. Por isso, agora é só isso que passa pelo túnel, e o texto das mensagens vai junto, porque usa essas mesmas conexões. A voz, as imagens, os anexos e o teste de latência voltam para a sua conexão, e a chamada volta para um servidor do Brasil. A câmera é a exceção, e está explicada em [Só o Go Live ou o Discord inteiro](#só-o-go-live-ou-o-discord-inteiro).
 
 ## Como usar
 
@@ -88,7 +88,7 @@ O cartão **Configurações** do painel junta as quatro escolhas, e cada uma mud
 
 Nas configurações, **Pela VPN** escolhe o que passa pelo túnel.
 
-**Só o Go Live** é o padrão. Pelo túnel vão o gateway e a API do Discord, que é onde ele decide o que a conta pode fazer, e cada transmissão, só enquanto ela está aberta, seja a sua ou uma que você está assistindo. A voz, as mensagens, os anexos e as imagens seguem pela sua conexão, sem atraso, e a chamada fica num servidor do Brasil quando é você quem entra primeiro. A câmera não abre para quem assiste, porque ela viaja na mesma conexão da voz e o Discord decide o bloqueio na hora em que essa conexão nasce.
+**Só o Go Live** é o padrão. Pelo túnel vão o gateway e a API do Discord, que é onde ele decide o que a conta pode fazer, e cada transmissão, só enquanto ela está aberta, seja a sua ou uma que você está assistindo. O texto das mensagens usa as conexões do gateway e da API e não dá para separar, então ele também vai. A voz, os anexos e as imagens seguem pela sua conexão, sem atraso, e a chamada fica num servidor do Brasil quando é você quem entra primeiro. A câmera não abre para quem assiste, porque ela viaja na mesma conexão da voz e o Discord decide o bloqueio na hora em que essa conexão nasce.
 
 **O Discord inteiro** funciona como até a 2.1: tudo do Discord passa pelo túnel. A câmera volta a funcionar, mas a voz faz a volta até o servidor da VPN e ganha esse atraso.
 
@@ -155,7 +155,11 @@ Um serviço chamado `DiscordGoLiveBypass`, o programa em `C:\Program Files\Disco
 <summary><strong>Vai ficar lento?</strong></summary>
 <br>
 
-No modo **Só o Go Live**, a voz, as mensagens e o resto do computador não mudam. Quem dá a volta pelo servidor da VPN é a transmissão, então a imagem chega a quem assiste com um pouco mais de atraso, mais ou menos o quanto o servidor está longe. No modo **O Discord inteiro**, a voz faz a mesma volta, e com o Proton gratuito nos Estados Unidos isso passa de 200 ms.
+No modo **Só o Go Live**, a voz, as imagens e o resto do computador não mudam. Quem dá a volta pelo servidor da VPN é a transmissão, então a imagem chega a quem assiste com um pouco mais de atraso, mais ou menos o quanto o servidor está longe.
+
+O texto das mensagens faz a mesma volta. Com o Proton gratuito nos Estados Unidos, uma consulta à API do Discord levou 134 ms pelo túnel e 19 ms direto: perto de um décimo de segundo a mais, que quase não se nota conversando. Se as mensagens demorarem segundos, o mais provável é um servidor da VPN cheio ou longe demais: troque por outro.
+
+No modo **O Discord inteiro**, a voz faz a mesma volta, e com o Proton gratuito nos Estados Unidos isso passa de 200 ms.
 
 O plano gratuito do Proton tem velocidade média e servidores às vezes cheios. Se a transmissão engasgar, gere um arquivo com outro servidor e arraste para a janela.
 </details>
