@@ -329,10 +329,27 @@ func waitServiceState(service *mgr.Service, want svc.State, timeout time.Duratio
 	}
 }
 
-func stopService(service *mgr.Service) {
-	if status, err := service.Query(); err == nil && status.State != svc.Stopped {
-		service.Control(svc.Stop)
-		waitServiceState(service, svc.Stopped, 30*time.Second)
+// stopService diz se o serviço estava rodando. Seguir em frente sem ele ter parado trocaria o
+// executável de um serviço ainda no ar, ou diria que removeu um túnel que continua ligado.
+func stopService(service *mgr.Service) (wasRunning bool, err error) {
+	status, err := service.Query()
+	if err != nil {
+		return false, err
+	}
+	if status.State == svc.Stopped {
+		return false, nil
+	}
+	service.Control(svc.Stop)
+	if err := waitServiceState(service, svc.Stopped, 30*time.Second); err != nil {
+		return true, errors.New("o serviço do túnel não parou a tempo. Reinicie o computador e tente de novo")
+	}
+	return true, nil
+}
+
+func startExisting(manager *mgr.Mgr) {
+	if service, err := manager.OpenService(serviceName); err == nil {
+		defer service.Close()
+		service.Start()
 	}
 }
 
@@ -456,7 +473,7 @@ func setServiceSecurity(service *mgr.Service, ownerSID string) error {
 // installService copia o executável para Arquivos de Programas, registra o serviço e o
 // atalho no menu Iniciar. Serve também de atualização: rodado por uma versão mais nova,
 // troca o executável e reinicia o serviço com a configuração que já estava guardada.
-func installService(ownerSID string) error {
+func installService(ownerSID string) (failure error) {
 	if !isElevated() {
 		return errors.New("a instalação precisa de permissão de administrador")
 	}
@@ -473,7 +490,17 @@ func installService(ownerSID string) error {
 
 	existing, err := manager.OpenService(serviceName)
 	if err == nil {
-		stopService(existing)
+		wasRunning, err := stopService(existing)
+		if err != nil {
+			existing.Close()
+			return err
+		}
+		// Uma atualização que não deu certo não pode deixar a pessoa sem o túnel que ela tinha.
+		defer func() {
+			if failure != nil && wasRunning {
+				startExisting(manager)
+			}
+		}()
 	}
 
 	if err := os.MkdirAll(programDir(), 0o755); err != nil {
@@ -610,12 +637,13 @@ func removeEverything(self string) error {
 	defer manager.Disconnect()
 
 	if service, err := manager.OpenService(serviceName); err == nil {
-		stopService(service)
+		defer service.Close()
+		if _, err := stopService(service); err != nil {
+			return err
+		}
 		if err := service.Delete(); err != nil {
-			service.Close()
 			return fmt.Errorf("não consegui remover o serviço: %v", err)
 		}
-		service.Close()
 	}
 
 	// O serviço já fechou o adaptador. Sem nenhum outro em uso, o driver sai junto.
@@ -625,9 +653,7 @@ func removeEverything(self string) error {
 	}()
 
 	os.Remove(startMenuShortcut())
-	if err := os.RemoveAll(serviceDataDir()); err != nil {
-		log.Printf("dados do serviço: %v", err)
-	}
+	keyLeft := os.RemoveAll(serviceDataDir())
 	// O que ainda estiver em uso sai na próxima reinicialização. O Windows só apaga uma
 	// pasta vazia, então os arquivos vão para a fila antes dela.
 	if err := os.RemoveAll(programDir()); err != nil {
@@ -648,6 +674,9 @@ func removeEverything(self string) error {
 	if dir := filepath.Dir(self); strings.HasPrefix(filepath.Base(dir), removerPrefix) {
 		deleteOnReboot(self)
 		deleteOnReboot(dir)
+	}
+	if keyLeft != nil {
+		return fmt.Errorf("o serviço e o programa saíram, mas a pasta %s, que guarda a chave da VPN, ficou (%v). Apague essa pasta como administrador", serviceDataDir(), keyLeft)
 	}
 	return nil
 }
