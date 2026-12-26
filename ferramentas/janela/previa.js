@@ -11,7 +11,7 @@
 //   tema=claro|escuro           versao=v9.9.9 mostra o aviso de versão nova
 //   servico=antigo|parado       erro=texto
 //   discord=aberto              Discord já aberto quando o túnel liga
-//   abrir=config|troca|proton|codigo|paises|verificacao|fechar|desligando|remover
+//   abrir=troca|proton|codigo|paises|verificacao|fechar|desligando|remover
 (() => {
   const q = new URLSearchParams(location.search);
   const op = (nome, padrao) => q.get(nome) ?? padrao;
@@ -109,7 +109,6 @@
   // pessoa usaria.
   const clicar = (seletor) => document.querySelector(seletor)?.click();
   const passos = {
-    config: () => clicar('[data-acao="abrir-config"]'),
     troca: () => clicar('[data-acao="abrir-troca"]'),
     proton: () => clicar('[data-aba="proton"]'),
     codigo: () => { clicar('[data-aba="proton"]'); clicar('[data-acao="proton-entrar"]'); },
