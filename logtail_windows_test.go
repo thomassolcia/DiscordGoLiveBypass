@@ -3,11 +3,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func escrever(t *testing.T, path, texto string) {
@@ -126,5 +129,57 @@ func TestDiscordLogPathsNaPastaDoUsuario(t *testing.T) {
 	}
 	if discordLogPaths("") != nil {
 		t.Error("servico sem dono devolveu caminhos")
+	}
+}
+
+func TestLogTailLeOQueJaEstavaEscrito(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "libdiscord.log")
+	escrever(t, path, "primeira\nsegunda\nterc")
+	tail := newLogTail(path)
+	defer tail.close()
+
+	var antes []string
+	tail.past(time.Now(), func(linha string) { antes = append(antes, linha) })
+	escrever(t, path, "eira\nquarta\n")
+	depois := lerLinhas(tail, time.Now())
+	if got := strings.Join(antes, ",") + "|" + strings.Join(depois, ","); got != "primeira,segunda|terceira,quarta" {
+		t.Errorf("leu %q", got)
+	}
+}
+
+// O Phoenix tira até o sistema da permissão da pasta de registros. Sem o direito de backup, que
+// é o caso de quem roda este teste sem ser administrador, o arquivo tem de contar como negado e
+// não como lido; com ele, que é o caso do serviço e da CI, tem de abrir.
+func TestLogTailComPermissaoSoDaPessoa(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "libdiscord.log")
+	escrever(t, path, "antes\n")
+	sd, err := windows.SecurityDescriptorFromString("D:P")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	tail := newLogTail(path)
+	defer tail.close()
+	var linhas []string
+	tail.past(time.Now(), func(linha string) { linhas = append(linhas, linha) })
+	if !isElevated() {
+		if err := tail.readable(); !errors.Is(err, os.ErrPermission) || len(linhas) != 0 || !tail.denied {
+			t.Errorf("sem administrador: %v, leu %v", err, linhas)
+		}
+		return
+	}
+	if err := tail.readable(); err != nil || strings.Join(linhas, ",") != "antes" {
+		t.Errorf("como administrador: %v, leu %v", err, linhas)
+	}
+	// O direito não pode sobrar para o resto do programa.
+	if _, err := os.ReadFile(path); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("fora da leitura do registro o arquivo também abriu: %v", err)
 	}
 }

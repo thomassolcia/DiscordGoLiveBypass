@@ -103,7 +103,7 @@ type splitter struct {
 	pendingID string
 	lastVoice string
 	streams   map[string]netip.Addr // conexão de transmissão -> servidor de mídia
-	voice     map[string]netip.Addr // conexão de voz -> servidor de mídia
+	voice     map[string]netip.Addr // conexão que fica fora do túnel, a da voz -> servidor de mídia
 	phoenix   phoenixCall
 }
 
@@ -156,6 +156,7 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 	case rtcDestroy:
 		if ev.Stream {
 			delete(s.streams, ev.ID)
+			delete(s.voice, ev.ID)
 			if s.pendingID == ev.ID {
 				s.pending, s.pendingID = time.Time{}, ""
 			}
@@ -166,6 +167,17 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 		s.handlePhoenix(ev, now)
 	}
 	return s.routesKey() != before
+}
+
+// settle fecha a releitura do que aconteceu antes de o túnel ligar. Transmissão que já estava
+// aberta nasceu pela conexão da pessoa e fica nela, como a voz: trocar o caminho no meio não
+// muda a decisão do Discord e ainda pode derrubar o que a pessoa está vendo.
+func (s *splitter) settle() {
+	for id, addr := range s.streams {
+		s.voice[id] = addr
+	}
+	clear(s.streams)
+	s.pending, s.pendingID, s.phoenix.streamPending = time.Time{}, "", time.Time{}
 }
 
 // forget esquece o que veio de um registro e diz se isso mudou as rotas. Um Discord fechado à

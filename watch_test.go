@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,9 +10,11 @@ import (
 )
 
 type fonteFalsa struct {
+	passado []string
 	linhas  []string
 	fechada bool
 	sumida  bool
+	negada  bool
 	exe     string
 }
 
@@ -33,7 +36,21 @@ func (f *fonteFalsa) poll(now time.Time, line func(string)) {
 
 func (f *fonteFalsa) close() { f.fechada = true }
 
-func (f *fonteFalsa) exists() bool { return !f.sumida }
+func (f *fonteFalsa) past(now time.Time, line func(string)) {
+	for _, l := range f.passado {
+		line(l)
+	}
+}
+
+func (f *fonteFalsa) readable() error {
+	switch {
+	case f.sumida:
+		return os.ErrNotExist
+	case f.negada:
+		return os.ErrPermission
+	}
+	return nil
+}
 
 func avisou(w *mediaWatch) bool {
 	select {
@@ -164,5 +181,61 @@ func TestChannelOfLog(t *testing.T) {
 		if got := channelOfLog(filepath.FromSlash(strings.ReplaceAll(path, `\`, "/"))).Binary; got != want {
 			t.Errorf("%s: %q, queria %q", path, got, want)
 		}
+	}
+}
+
+// Quem passou para o Phoenix ainda tem o registro antigo no disco. Com o novo negado, o serviço
+// ficava no modo transmissão lendo só o velho, e nenhuma transmissão entrava no túnel.
+func TestRegistroNegadoNaoContaComoDisponivel(t *testing.T) {
+	antigo, novo := &fonteFalsa{}, &fonteFalsa{negada: true}
+	if vigia(antigo, novo).available() {
+		t.Error("com um registro que não abre, o serviço achou que via as transmissões")
+	}
+	novo.negada = false
+	if !vigia(antigo, novo, &fonteFalsa{sumida: true}).available() {
+		t.Error("dois registros abrindo e um que não existe deviam bastar")
+	}
+}
+
+// Túnel ligado no meio de uma chamada: a voz e a transmissão já abertas ficam onde estão, e só
+// a próxima transmissão entra.
+func TestLigarNoMeioDaChamada(t *testing.T) {
+	jaAberta, nova := netip.MustParseAddr("104.29.152.78"), netip.MustParseAddr("104.29.152.99")
+	noTunel := func(w *mediaWatch, addr netip.Addr) bool {
+		routes, _ := w.state()
+		for _, prefix := range routes {
+			if prefix.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	agora := time.Now()
+
+	phoenix := &fonteFalsa{passado: []string{phxEntrando, phxIdentificando, phxPrimeiro, phxConectado, phxStreamConectando, phxStreamPrimeiro}}
+	w := vigia(phoenix)
+	w.catchUp(agora)
+	if _, streams := w.state(); streams != 0 || noTunel(w, vozPhoenix) || noTunel(w, jaAberta) {
+		t.Errorf("a voz ou a transmissão de antes foi parar no túnel (%d transmissões)", streams)
+	}
+	if !noTunel(w, nova) {
+		t.Error("a próxima transmissão nasceria fora do túnel")
+	}
+	phoenix.linhas = []string{phxStreamFim, phxStreamConectando, strings.ReplaceAll(phxStreamPrimeiro, "104.29.152.78", "104.29.152.99")}
+	w.step(agora)
+	if _, streams := w.state(); streams != 1 || !noTunel(w, nova) || !noTunel(w, jaAberta) || noTunel(w, vozPhoenix) {
+		t.Errorf("transmissão nova depois da antiga: %d transmissões", streams)
+	}
+
+	acabou := vigia(&fonteFalsa{passado: []string{phxEntrando, phxIdentificando, phxPrimeiro, phxConectado, phxFim}})
+	acabou.catchUp(agora)
+	if routes, _ := acabou.state(); len(routes) != 0 {
+		t.Errorf("chamada que já tinha acabado deixou %v no túnel", routes)
+	}
+
+	antigo := vigia(&fonteFalsa{passado: []string{linhaConectando, linhaCriando, linhaConectado}})
+	antigo.catchUp(agora)
+	if routes, streams := antigo.state(); streams != 0 || len(routes) != 0 {
+		t.Errorf("cliente antigo: %d transmissões, rotas %v", streams, routes)
 	}
 }

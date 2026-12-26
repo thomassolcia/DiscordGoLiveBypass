@@ -150,9 +150,11 @@ func (s *splitter) endPhoenixCall() {
 
 func (s *splitter) dropPhoenixStreams() {
 	s.phoenix.streamPending = time.Time{}
-	for id := range s.streams {
-		if strings.HasPrefix(id, phoenixStream) {
-			delete(s.streams, id)
+	for _, conns := range []map[string]netip.Addr{s.streams, s.voice} {
+		for id := range conns {
+			if strings.HasPrefix(id, phoenixStream) {
+				delete(conns, id)
+			}
 		}
 	}
 }

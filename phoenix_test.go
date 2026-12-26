@@ -7,9 +7,8 @@ import (
 )
 
 // Linhas de verdade do libdiscord.log do Phoenix no Canary, de dezembro de 2026, na ordem em
-// que saíram em três chamadas. Os ids foram trocados. As de contexto "stream" seguem o texto
-// que existe no executável, mas nenhuma transmissão tinha sido registrada quando isto foi
-// escrito: por isso o splitter não depende delas.
+// que saíram em três chamadas. Os ids foram trocados. As de contexto "stream"
+// são da primeira transmissão que o Phoenix registrou aqui, com o endereço trocado.
 const (
 	phxEntrando      = `{"v":1,"timestamp":"2026-12-25T23:56:14.452Z","level":"INFO","target":"voice_session::call_timeline","message":"call_timeline","fields":{"phase":"join","call_id":1,"channel_id":"100000000000000001","private":false},"feature":"voice","thread":"libdiscord"}`
 	phxIdentificando = `{"v":1,"timestamp":"2026-12-25T23:56:14.917Z","level":"INFO","target":"libdiscord::ops::voice","message":"voice: call state","fields":{"context":"default","state":"identifying"},"spans":[{"name":"client","fields":{"account":1}}],"account":1,"feature":"voice","thread":"libdiscord"}`

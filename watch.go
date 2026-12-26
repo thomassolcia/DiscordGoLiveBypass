@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,9 +23,12 @@ const maxLogLine = 64 * 1024
 
 // lineSource entrega as linhas novas de um log a cada chamada de poll.
 type lineSource interface {
+	// O que já estava escrito quando o túnel ligou, uma vez só e antes do primeiro poll.
+	past(now time.Time, line func(string))
 	poll(now time.Time, line func(string))
 	close()
-	exists() bool
+	// readable devolve os.ErrNotExist sem o arquivo e os.ErrPermission quando ele não abre.
+	readable() error
 	// O executável do Discord que escreve este registro.
 	program() string
 }
@@ -82,13 +87,21 @@ func newMediaWatch(sources []lineSource) *mediaWatch {
 // Sem log nenhum para ler, não há como saber quando uma transmissão abre. Conta o arquivo
 // existir, e não só o caminho dele ser conhecido: com o Discord instalado em outro lugar ou
 // só no navegador, a lista de caminhos está cheia e nenhum deles existe.
+//
+// Um registro que existe e não abre vale como nenhum, mesmo com outros abrindo: o antigo fica
+// no disco depois de a pessoa passar para o Phoenix, e com ele o serviço seguiria no modo
+// transmissão sem ver transmissão nenhuma.
 func (w *mediaWatch) available() bool {
+	found := false
 	for _, source := range w.sources {
-		if source.exists() {
-			return true
+		switch err := source.readable(); {
+		case errors.Is(err, os.ErrPermission):
+			return false
+		case !errors.Is(err, os.ErrNotExist):
+			found = true
 		}
 	}
-	return false
+	return found
 }
 
 func (w *mediaWatch) state() (routes []netip.Prefix, streams int) {
@@ -103,6 +116,7 @@ func (w *mediaWatch) run(ctx context.Context) {
 			source.close()
 		}
 	}()
+	w.catchUp(time.Now())
 	ticker := time.NewTicker(logPollInterval)
 	defer ticker.Stop()
 	for {
@@ -112,6 +126,41 @@ func (w *mediaWatch) run(ctx context.Context) {
 		case now := <-ticker.C:
 			w.step(now)
 		}
+	}
+}
+
+// catchUp descobre a chamada que já estava aberta quando o túnel ligou. Sem saber qual é o
+// servidor da voz dela, a primeira transmissão levaria a voz junto para o túnel.
+//
+// As linhas são lidas antes de travar o estado: um arquivo que não responde não pode segurar
+// quem está ligando ou desligando o túnel.
+func (w *mediaWatch) catchUp(now time.Time) {
+	var events []rtcEvent
+	for i, source := range w.sources {
+		source.past(now, func(line string) {
+			if ev, ok := parseLogLine(line); ok {
+				ev.Source = sourceKey(i)
+				events = append(events, ev)
+			}
+		})
+	}
+	w.mu.Lock()
+	for _, ev := range events {
+		w.split.handle(ev, now)
+	}
+	w.split.settle()
+	calls := len(w.split.voice)
+	w.mu.Unlock()
+	if calls > 0 {
+		log.Printf("registro do Discord lido, %d conexões de antes do túnel continuam fora dele", calls)
+	}
+	w.signal()
+}
+
+func (w *mediaWatch) signal() {
+	select {
+	case w.changed <- struct{}{}:
+	default:
 	}
 }
 
@@ -135,10 +184,7 @@ func (w *mediaWatch) step(now time.Time) {
 	}
 	w.mu.Unlock()
 	if changed {
-		select {
-		case w.changed <- struct{}{}:
-		default:
-		}
+		w.signal()
 	}
 }
 
