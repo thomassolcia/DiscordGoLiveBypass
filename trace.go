@@ -17,6 +17,8 @@ import (
 const (
 	traceURL    = "https://gateway.discord.gg/cdn-cgi/trace"
 	locationURL = "https://discord.com/api/v9/auth/location-metadata"
+	// No mesmo servidor do location-metadata e sem o limite dele, só para medir a demora.
+	gatewayURL = "https://discord.com/api/v9/gateway"
 )
 
 type exitInfo struct {
@@ -51,42 +53,62 @@ func parseLocation(body string) string {
 	return strings.ToUpper(payload.Country)
 }
 
-func fetch(client *http.Client, url string) (string, error) {
+// fetch devolve também quanto a resposta demorou para começar. O resto dela às vezes vem num
+// pacote atrasado, que não diz nada sobre a distância do servidor.
+func fetch(client *http.Client, url string) (string, time.Duration, error) {
+	started := time.Now()
 	res, err := client.Get(url)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer res.Body.Close()
+	latency := time.Since(started)
 
 	body, err := io.ReadAll(io.LimitReader(res.Body, 16*1024))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("o Discord respondeu HTTP %d", res.StatusCode)
+		return "", 0, fmt.Errorf("o Discord respondeu HTTP %d", res.StatusCode)
 	}
-	return string(body), nil
+	return string(body), latency, nil
 }
 
-// Conexão nova a cada chamada: reaproveitar uma aberta antes do túnel subir mediria a rota
-// antiga, que é justamente a que não interessa.
-func CheckExit(timeout time.Duration) (exitInfo, error) {
-	client := &http.Client{
-		Timeout:   timeout,
-		Transport: &http.Transport{DisableKeepAlives: true, Proxy: nil},
-	}
+// Um cliente por conferência: reaproveitar uma conexão aberta antes do túnel subir mediria a
+// rota antiga, que é justamente a que não interessa.
+func newExitClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}}
+}
 
-	started := time.Now()
-	trace, traceErr := fetch(client, traceURL)
+// fetchTimed mede a demora num segundo pedido, a again, pela conexão que o primeiro abriu. É a
+// demora que se sente no Discord, que deixa a conexão aberta. Contada no primeiro, ela somava
+// abrir a conexão segura, e um servidor que responde em 130 ms aparecia com mais de 500.
+func fetchTimed(client *http.Client, url, again string) (string, time.Duration, error) {
+	body, latency, err := fetch(client, url)
+	if err != nil {
+		return "", 0, err
+	}
+	quick := *client
+	quick.Timeout = min(client.Timeout, 3*time.Second)
+	if _, second, err := fetch(&quick, again); err == nil {
+		latency = second
+	}
+	return body, latency, nil
+}
+
+func CheckExit(timeout time.Duration) (exitInfo, error) {
+	client := newExitClient(timeout)
+	defer client.CloseIdleConnections()
+
+	trace, latency, traceErr := fetchTimed(client, traceURL, traceURL)
 	if traceErr == nil {
 		if ip, country := parseTrace(trace); country != "" {
-			return exitInfo{IP: ip, Country: country, Latency: time.Since(started)}, nil
+			return exitInfo{IP: ip, Country: country, Latency: latency}, nil
 		}
 		traceErr = fmt.Errorf("o gateway nao informou o pais de saida")
 	}
 
-	started = time.Now()
-	body, err := fetch(client, locationURL)
+	body, latency, err := fetchTimed(client, locationURL, gatewayURL)
 	if err != nil {
 		return exitInfo{}, fmt.Errorf("%s; e o location-metadata: %s", DescribeNetwork(traceErr), DescribeNetwork(err))
 	}
@@ -94,7 +116,7 @@ func CheckExit(timeout time.Duration) (exitInfo, error) {
 	if country == "" {
 		return exitInfo{}, fmt.Errorf("o Discord nao informou o pais de saida")
 	}
-	return exitInfo{IP: "nao informado", Country: country, Latency: time.Since(started)}, nil
+	return exitInfo{IP: "nao informado", Country: country, Latency: latency}, nil
 }
 
 // O código ISO sozinho não diz nada para quem só quer saber se saiu do Brasil.
