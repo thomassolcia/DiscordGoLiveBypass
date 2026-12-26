@@ -104,6 +104,7 @@ const (
 )
 
 type phoenixCall struct {
+	source        string
 	voicePending  bool
 	streamPending time.Time
 	inCall        bool
@@ -111,6 +112,9 @@ type phoenixCall struct {
 
 func (s *splitter) handlePhoenix(ev rtcEvent, now time.Time) {
 	p := &s.phoenix
+	if ev.Kind >= phxVoiceStart {
+		p.source = ev.Source
+	}
 	switch ev.Kind {
 	case phxVoiceStart:
 		p.voicePending = true
@@ -134,10 +138,14 @@ func (s *splitter) handlePhoenix(ev rtcEvent, now time.Time) {
 	case phxStreamEnd:
 		s.dropPhoenixStreams()
 	case phxCallEnd:
-		s.dropPhoenixStreams()
-		delete(s.voice, phoenixVoice)
-		*p = phoenixCall{}
+		s.endPhoenixCall()
 	}
+}
+
+func (s *splitter) endPhoenixCall() {
+	s.dropPhoenixStreams()
+	delete(s.voice, phoenixVoice)
+	s.phoenix = phoenixCall{}
 }
 
 func (s *splitter) dropPhoenixStreams() {

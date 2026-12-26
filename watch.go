@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,12 @@ type lineSource interface {
 	poll(now time.Time, line func(string))
 	close()
 	exists() bool
+	// O executável do Discord que escreve este registro.
+	program() string
 }
+
+// De quanto em quanto tempo confere se o Discord de uma conexão aberta ainda está rodando.
+const programCheckInterval = 2 * time.Second
 
 // parseLogLine entende os dois registros, o do cliente antigo e o do Phoenix. O do Phoenix é
 // sempre um objeto JSON, e o antigo começa com a data entre colchetes.
@@ -65,10 +71,12 @@ type mediaWatch struct {
 	split   *splitter
 	sources []lineSource
 	changed chan struct{}
+	running func(program string) bool
+	checked time.Time
 }
 
 func newMediaWatch(sources []lineSource) *mediaWatch {
-	return &mediaWatch{split: newSplitter(), sources: sources, changed: make(chan struct{}, 1)}
+	return &mediaWatch{split: newSplitter(), sources: sources, changed: make(chan struct{}, 1), running: processRunning}
 }
 
 // Sem log nenhum para ler, não há como saber quando uma transmissão abre. Conta o arquivo
@@ -109,12 +117,16 @@ func (w *mediaWatch) run(ctx context.Context) {
 
 func (w *mediaWatch) step(now time.Time) {
 	changed := false
-	for _, source := range w.sources {
+	for i, source := range w.sources {
 		source.poll(now, func(line string) {
-			if ev, ok := parseLogLine(line); ok && w.handle(ev, now) {
-				changed = true
+			if ev, ok := parseLogLine(line); ok {
+				ev.Source = sourceKey(i)
+				changed = w.handle(ev, now) || changed
 			}
 		})
+	}
+	if w.forgetClosed(now) {
+		changed = true
 	}
 	w.mu.Lock()
 	if w.split.expire(now) {
@@ -128,6 +140,25 @@ func (w *mediaWatch) step(now time.Time) {
 		default:
 		}
 	}
+}
+
+func sourceKey(i int) string { return strconv.Itoa(i) + "/" }
+
+func (w *mediaWatch) forgetClosed(now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if now.Sub(w.checked) < programCheckInterval || !w.split.open() {
+		return false
+	}
+	w.checked = now
+	changed := false
+	for i, source := range w.sources {
+		if !w.running(source.program()) && w.split.forget(sourceKey(i)) {
+			changed = true
+			log.Printf("o %s fechou, transmissões dele fora do túnel", source.program())
+		}
+	}
+	return changed
 }
 
 // Os endereços que aparecem aqui são dos servidores do Discord. A linha que traz o IP da

@@ -26,6 +26,19 @@ var channels = map[string]Channel{
 
 var channelOrder = []string{"stable", "ptb", "canary"}
 
+// channelOfLog acha o canal pela pasta em que o registro mora: %APPDATA%\discordptb no cliente
+// antigo e %LOCALAPPDATA%\DiscordPTB no Phoenix.
+func channelOfLog(path string) Channel {
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		for _, channel := range channels {
+			if strings.EqualFold(filepath.Base(dir), channel.Folder) {
+				return channel
+			}
+		}
+	}
+	return Channel{}
+}
+
 // Ordenar as pastas como texto colocaria app-1.0.998 na frente de app-1.0.9184, e o
 // launcher abriria uma versão que o updater já aposentou.
 func versionOf(name string) []int {

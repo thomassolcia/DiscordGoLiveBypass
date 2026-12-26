@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,16 @@ type fonteFalsa struct {
 	linhas  []string
 	fechada bool
 	sumida  bool
+	exe     string
+}
+
+func (f *fonteFalsa) program() string { return f.exe }
+
+// vigia monta um acompanhamento em que todo Discord está aberto, a menos que o teste diga.
+func vigia(sources ...lineSource) *mediaWatch {
+	w := newMediaWatch(sources)
+	w.running = func(string) bool { return true }
+	return w
 }
 
 func (f *fonteFalsa) poll(now time.Time, line func(string)) {
@@ -53,7 +64,7 @@ func TestLineBufferJuntaPedacos(t *testing.T) {
 // Do log até as rotas, passando pelo aviso que acorda o motor.
 func TestMediaWatchDoLogAteAsRotas(t *testing.T) {
 	fonte := &fonteFalsa{linhas: []string{linhaVozConectando, linhaVozCriando, linhaVozConectado}}
-	w := newMediaWatch([]lineSource{fonte})
+	w := vigia(fonte)
 	agora := time.Now()
 
 	w.step(agora)
@@ -87,7 +98,7 @@ func TestMediaWatchDoLogAteAsRotas(t *testing.T) {
 
 func TestMediaWatchDesisteSozinho(t *testing.T) {
 	fonte := &fonteFalsa{linhas: []string{linhaInicio}}
-	w := newMediaWatch([]lineSource{fonte})
+	w := vigia(fonte)
 	agora := time.Now()
 	w.step(agora)
 	avisou(w)
@@ -108,12 +119,50 @@ func TestMediaWatchSemLogNaoSabeSeparar(t *testing.T) {
 
 	// Caminho na lista sem arquivo no disco é o mesmo que não ter log.
 	fonte := &fonteFalsa{sumida: true}
-	w := newMediaWatch([]lineSource{fonte})
+	w := vigia(fonte)
 	if w.available() {
 		t.Error("com o log inexistente, available devia ser falso")
 	}
 	fonte.sumida = false
 	if !w.available() {
 		t.Error("com o log no disco, available devia ser verdadeiro")
+	}
+}
+
+// Reiniciar o Discord pela janela encerra o processo, e o registro dele termina sem dizer que
+// a transmissão acabou. O contador ficava em 1 e a rota sobrava até o túnel desligar.
+func TestMediaWatchEsqueceODiscordFechado(t *testing.T) {
+	ptb := &fonteFalsa{exe: "DiscordPTB.exe", linhas: []string{linhaVozConectando, linhaVozCriando, linhaInicio, linhaConectando, linhaCriando, linhaConectado}}
+	outra := strings.NewReplacer(idStream, "42", "104.29.152.78", "104.29.152.99")
+	canary := &fonteFalsa{exe: "DiscordCanary.exe", linhas: []string{outra.Replace(linhaConectando), outra.Replace(linhaCriando), outra.Replace(linhaConectado)}}
+	w := vigia(ptb, canary)
+	aberto := map[string]bool{"DiscordPTB.exe": true, "DiscordCanary.exe": true}
+	w.running = func(program string) bool { return aberto[program] }
+	agora := time.Now()
+
+	w.step(agora)
+	if _, abertas := w.state(); abertas != 2 {
+		t.Fatalf("abertas = %d", abertas)
+	}
+	avisou(w)
+
+	aberto["DiscordPTB.exe"] = false
+	w.step(agora.Add(programCheckInterval))
+	rotas, abertas := w.state()
+	if !avisou(w) || abertas != 1 || covered(rotas, servidorStream) || !covered(rotas, netip.MustParseAddr("104.29.152.99")) {
+		t.Errorf("com o PTB fechado: rotas = %v, abertas = %d", rotas, abertas)
+	}
+}
+
+func TestChannelOfLog(t *testing.T) {
+	for path, want := range map[string]string{
+		`C:\Users\a\AppData\Roaming\discord\logs\renderer_js.log`:            "Discord.exe",
+		`C:\Users\a\AppData\Roaming\discordptb\logs\renderer_js.log`:         "DiscordPTB.exe",
+		`C:\Users\a\AppData\Local\DiscordCanary\phoenix\logs\libdiscord.log`: "DiscordCanary.exe",
+		`C:\Users\a\AppData\Roaming\outro\logs\renderer_js.log`:              "",
+	} {
+		if got := channelOfLog(filepath.FromSlash(strings.ReplaceAll(path, `\`, "/"))).Binary; got != want {
+			t.Errorf("%s: %q, queria %q", path, got, want)
+		}
 	}
 }

@@ -33,7 +33,8 @@ const (
 
 type rtcEvent struct {
 	Kind   rtcKind
-	Stream bool // conexão do Go Live, e não a de voz e câmera
+	Source string // o registro de onde veio, para dois Discords abertos não se misturarem
+	Stream bool   // conexão do Go Live, e não a de voz e câmera
 	ID     string
 	Addr   netip.Addr
 }
@@ -113,6 +114,10 @@ func newSplitter() *splitter {
 // handle aplica um evento e diz se as rotas que o splitter pede mudaram.
 func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 	before := s.routesKey()
+	unknown := ev.Source + unknownStream
+	if ev.ID != "" {
+		ev.ID = ev.Source + ev.ID
+	}
 	switch ev.Kind {
 	case rtcStreamStart:
 		s.pending = now
@@ -129,7 +134,7 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 		if ev.Stream {
 			id := s.pendingID
 			if id == "" {
-				id = unknownStream
+				id = unknown
 			}
 			s.streams[id] = ev.Addr
 			s.pending, s.pendingID = time.Time{}, ""
@@ -141,8 +146,8 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 			break
 		}
 		if ev.Stream {
-			if s.streams[unknownStream] == ev.Addr {
-				delete(s.streams, unknownStream)
+			if s.streams[unknown] == ev.Addr {
+				delete(s.streams, unknown)
 			}
 			s.streams[ev.ID] = ev.Addr
 		} else {
@@ -162,6 +167,30 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 	}
 	return s.routesKey() != before
 }
+
+// forget esquece o que veio de um registro e diz se isso mudou as rotas. Um Discord fechado à
+// força não escreve que a transmissão acabou, e ela ficaria contada como aberta até o túnel
+// desligar.
+func (s *splitter) forget(source string) bool {
+	before := s.routesKey()
+	for _, conns := range []map[string]netip.Addr{s.streams, s.voice} {
+		for id := range conns {
+			if strings.HasPrefix(id, source) {
+				delete(conns, id)
+			}
+		}
+	}
+	if strings.HasPrefix(s.pendingID, source) && s.pendingID != "" {
+		s.pending, s.pendingID = time.Time{}, ""
+	}
+	if s.phoenix.source == source {
+		s.endPhoenixCall()
+	}
+	return s.routesKey() != before
+}
+
+// open diz se há conexão de mídia guardada.
+func (s *splitter) open() bool { return len(s.streams)+len(s.voice) > 0 || s.phoenix.inCall }
 
 // expire encerra a espera de uma transmissão que não abriu e diz se isso mudou as rotas.
 func (s *splitter) expire(now time.Time) bool {

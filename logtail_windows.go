@@ -40,6 +40,8 @@ type fileIdentity struct {
 	volume, high, low uint32
 }
 
+func (t *logTail) program() string { return channelOfLog(t.path).Binary }
+
 func newLogTail(path string) *logTail {
 	return &logTail{path: path, chunk: make([]byte, 32*1024)}
 }
