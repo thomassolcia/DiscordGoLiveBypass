@@ -119,3 +119,75 @@ func TestWriteAtomicNaoEscrevePeloTemporarioPlantado(t *testing.T) {
 		t.Error("sobrou o temporário")
 	}
 }
+
+// Dono certo não basta: a pasta podia ter sido posta ali por outro programa, que ficou com um
+// acesso aberto para depois. A que guarda a chave tem de ser outra, e não a mesma acertada.
+func TestRenewDirNaoReaproveitaAPasta(t *testing.T) {
+	eu := meuSID(t)
+	sddl := "D:PAI(A;OICI;FA;;;" + eu.String() + ")"
+	keep := []string{serviceConfName, settingsName}
+	base := t.TempDir()
+	t.Chdir(base)
+	dir := filepath.Join(base, "dados")
+
+	// Sem pasta nenhuma ainda, e com um arquivo de mesmo nome por perto, que não é dela.
+	os.WriteFile(filepath.Join(base, serviceConfName), []byte("de outro programa"), 0o600)
+	if err := renewDir(dir, sddl, []*windows.SID{eu}, keep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, serviceConfName)); err != nil {
+		t.Error("apagou um arquivo de fora da pasta")
+	}
+
+	os.WriteFile(filepath.Join(dir, serviceConfName), []byte("chave"), 0o600)
+	antes, err := dirIdentity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := renewDir(dir, sddl, []*windows.SID{eu}, keep); err != nil {
+		t.Fatal(err)
+	}
+	depois, err := dirIdentity(dir)
+	if err != nil || antes == depois {
+		t.Errorf("é a mesma pasta de antes (%v)", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, serviceConfName)); err != nil || string(raw) != "chave" {
+		t.Errorf("o arquivo da VPN se perdeu: %q, %v", raw, err)
+	}
+	if sobras, _ := filepath.Glob(dir + ".*"); len(sobras) != 0 {
+		t.Errorf("sobrou %v", sobras)
+	}
+}
+
+func TestRenewDirNaoCopiaDePastaSuspeita(t *testing.T) {
+	sistema, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "dados")
+	os.Mkdir(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, settingsName), []byte("plantado"), 0o644)
+	if err := renewDir(dir, "D:PAI(A;OICI;FA;;;WD)", []*windows.SID{sistema}, []string{settingsName}); err != nil {
+		t.Fatal(err)
+	}
+	if itens, _ := os.ReadDir(dir); len(itens) != 0 {
+		t.Errorf("a pasta nova nasceu com %v", itens)
+	}
+	if postas, _ := filepath.Glob(filepath.Join(dir+".suspeita-*", settingsName)); len(postas) != 1 {
+		t.Errorf("a suspeita não foi guardada: %v", postas)
+	}
+}
+
+func dirIdentity(dir string) (fileIdentity, error) {
+	path, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	handle, err := windows.CreateFile(path, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fileIdentity{}, err
+	}
+	defer windows.CloseHandle(handle)
+	return handleIdentity(handle)
+}

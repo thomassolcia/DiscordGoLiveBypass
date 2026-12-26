@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -46,17 +47,106 @@ func writeAtomic(path string, raw []byte) error {
 	return err
 }
 
-// protectDataDir prepara a pasta que guarda a chave da VPN.
-func protectDataDir(dir string) error {
+func trustedOwners() ([]*windows.SID, error) {
 	var trusted []*windows.SID
 	for _, kind := range []windows.WELL_KNOWN_SID_TYPE{windows.WinLocalSystemSid, windows.WinBuiltinAdministratorsSid} {
 		sid, err := windows.CreateWellKnownSid(kind)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		trusted = append(trusted, sid)
 	}
+	return trusted, nil
+}
+
+// protectDataDir confere a pasta que guarda a chave da VPN cada vez que o serviço sobe.
+func protectDataDir(dir string) error {
+	trusted, err := trustedOwners()
+	if err != nil {
+		return err
+	}
 	return secureDir(dir, adminOnlySDDL, trusted)
+}
+
+// renewDataDir é a versão da instalação: a pasta em uso passa a ser uma recém-criada, com os
+// arquivos que a antiga guardava.
+func renewDataDir(dir string) error {
+	trusted, err := trustedOwners()
+	if err != nil {
+		return err
+	}
+	return renewDir(dir, adminOnlySDDL, trusted, []string{serviceConfName, settingsName, "tunnel.log", "tunnel.log.1"})
+}
+
+// renewDir existe porque nem dono certo nem permissão certa bastam para uma pasta que já
+// estava ali. Quem mexia nela antes pode ter deixado um acesso aberto, que continua valendo
+// depois de as permissões mudarem, e mover para cá uma pasta que os administradores possuem mas
+// que ele controla. Numa pasta que nasce agora não há acesso de ninguém para sobrar.
+func renewDir(dir, sddl string, trusted []*windows.SID, keep []string) (err error) {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	fresh := dir + ".nova-" + rand.Text()
+	if err := makeDirWith(fresh, sd); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.RemoveAll(fresh)
+		}
+	}()
+
+	aside := ""
+	if _, statErr := os.Lstat(dir); statErr == nil {
+		stamp := time.Now().Format("20060102-150405")
+		if reason := untrustedDir(dir, trusted); reason != "" {
+			aside = dir + ".suspeita-" + stamp
+			log.Printf("a pasta %s %s, fica em %s e uma nova entra no lugar", dir, reason, aside)
+			keep = nil
+		} else {
+			aside = dir + ".antiga-" + stamp
+		}
+		for _, name := range keep {
+			raw, err := readLimited(filepath.Join(dir, name), 2*maxLogBytes)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err == nil {
+				err = writeAtomic(filepath.Join(fresh, name), raw)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(dir, aside); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(fresh, dir); err != nil {
+		if aside != "" {
+			os.Rename(aside, dir)
+		}
+		return err
+	}
+	// Só pelos nomes conhecidos, e a pasta só se ficar vazia: apagar tudo o que houver dentro de
+	// uma pasta que já foi de outra pessoa é o jeito de apagar o que não se queria.
+	if aside != "" && keep != nil {
+		for _, name := range keep {
+			os.Remove(filepath.Join(aside, name))
+		}
+		os.Remove(aside)
+	}
+	return nil
+}
+
+func readLimited(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, limit))
 }
 
 // secureDir garante uma pasta de verdade, de um dono confiável e com as permissões de sddl.

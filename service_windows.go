@@ -29,6 +29,7 @@ const (
 	serviceDescription = "Mantém o túnel WireGuard que leva só o tráfego do Discord para fora do Brasil."
 
 	serviceConfName = "wireguard.conf"
+	settingsName    = "settings.json"
 	maxLogBytes     = 1024 * 1024
 )
 
@@ -64,7 +65,7 @@ type serviceSettings struct {
 
 func loadSettings(dir string) serviceSettings {
 	var settings serviceSettings
-	if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(dir, settingsName)); err == nil {
 		json.Unmarshal(raw, &settings)
 	}
 	return settings
@@ -75,7 +76,7 @@ func saveSettings(dir string, settings serviceSettings) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(dir, "settings.json"), raw)
+	return writeAtomic(filepath.Join(dir, settingsName), raw)
 }
 
 type tunnelService struct {
@@ -483,7 +484,7 @@ func installService(ownerSID string) error {
 	}
 
 	dir := serviceDataDir()
-	if err := protectDataDir(dir); err != nil {
+	if err := renewDataDir(dir); err != nil {
 		return fmt.Errorf("não consegui preparar %s: %v", dir, err)
 	}
 	settings := loadSettings(dir)

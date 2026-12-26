@@ -11,6 +11,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// onlySystemDLLs vale para os modos com administrador. O executável costuma estar em Downloads,
+// e uma DLL deixada ali por outro programa, com o nome de uma do Windows, seria carregada com
+// os mesmos direitos.
+func onlySystemDLLs() {
+	windows.SetDefaultDllDirectories(windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+}
+
 // Um executável só, com vários papéis: a janela, que é o padrão, e os modos internos que
 // ela chama, o serviço, a instalação, a remoção e a verificação do Proton. Opções
 // desconhecidas, como o -force de um atalho da 2.0, não impedem nada: a janela abre do
@@ -42,8 +49,10 @@ func main() {
 			os.Exit(1)
 		}
 	case *install:
+		onlySystemDLLs()
 		os.Exit(reportResult(*result, installService(*owner)))
 	case *uninstall:
+		onlySystemDLLs()
 		handedOver, err := uninstallService(*waitPID)
 		switch {
 		case err != nil:
