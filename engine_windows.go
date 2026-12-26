@@ -95,28 +95,24 @@ func (e *Engine) update(change func(*EngineStatus)) {
 // Start liga o túnel. logs são os registros do Discord, de onde o modo transmissão tira
 // quando cada Go Live abre e fecha.
 func (e *Engine) Start(text, mode string, logs []string) {
+	e.start(text, mode, newMediaWatch(discordLogSources(logs)))
+}
+
+func (e *Engine) start(text, mode string, watch *mediaWatch) {
 	e.Stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	watch := newMediaWatch(discordLogSources(logs))
 	e.mu.Lock()
 	e.cancel, e.done, e.mode = cancel, done, mode
 	e.mu.Unlock()
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	// Desligar não espera o leitor: os registros são arquivos da pessoa, e outro programa pode
+	// segurar uma leitura por tempo indefinido. O túnel é que precisa ter saído.
+	go watch.run(ctx)
 	go func() {
-		defer wg.Done()
-		watch.run(ctx)
-	}()
-	go func() {
-		defer wg.Done()
+		defer close(done)
 		e.run(ctx, text, watch)
-	}()
-	go func() {
-		wg.Wait()
-		close(done)
 	}()
 }
 

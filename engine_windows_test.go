@@ -55,3 +55,31 @@ func TestUnlessCancelled(t *testing.T) {
 		t.Errorf("com o túnel desligado = %v", err)
 	}
 }
+
+// Os registros do Discord são arquivos da pessoa, e outro programa pode segurar uma leitura
+// deles. O serviço ficava sem conseguir desligar o túnel, e a remoção dizia que tinha dado certo.
+func TestDesligarNaoEsperaORegistro(t *testing.T) {
+	preso := &fontePresa{entrou: make(chan struct{}), solta: make(chan struct{})}
+	defer close(preso.solta)
+	e := NewEngine()
+	e.start("isto não é um arquivo da VPN", modeStream, vigia(preso))
+	<-preso.entrou
+
+	parou := make(chan struct{})
+	go func() { e.Stop(); close(parou) }()
+	select {
+	case <-parou:
+	case <-time.After(3 * time.Second):
+		t.Fatal("desligar ficou esperando a leitura do registro")
+	}
+}
+
+type fontePresa struct {
+	fonteFalsa
+	entrou, solta chan struct{}
+}
+
+func (f *fontePresa) poll(time.Time, func(string)) {
+	close(f.entrou)
+	<-f.solta
+}
