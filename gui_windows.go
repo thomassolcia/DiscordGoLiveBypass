@@ -222,6 +222,7 @@ func (a *App) startup(ctx context.Context) {
 	})
 
 	tray, err := startTray("DiscordGoLiveBypass", a.MostrarJanela, a.trayMenu)
+	closeOtherVersions()
 	if err != nil {
 		log.Printf("sem ícone na bandeja, minimizar fica como no Windows: %v", err)
 	} else {
@@ -918,7 +919,9 @@ func runGUI(startHidden bool) error {
 		OnShutdown:       app.shutdown,
 		Bind:             []interface{}{app},
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId:               "c6b0c3d6-0f63-4d64-9d1c-discordgolivebypass",
+			// Com a versão no nome, abrir a mais nova não cai na janela da antiga, que ficava na
+			// bandeja e escondia o botão de atualizar.
+			UniqueId:               "c6b0c3d6-0f63-4d64-9d1c-discordgolivebypass-" + version,
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.MostrarJanela() },
 		},
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true, DisableWebViewDrop: true},
