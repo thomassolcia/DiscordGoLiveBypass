@@ -7,7 +7,6 @@ import (
 	"flag"
 	"io"
 	"os"
-	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -25,21 +24,19 @@ func main() {
 	owner := flags.String("owner", "", "")
 	result := flags.String("result", "", "")
 	waitPID := flags.Int("wait-pid", 0, "")
-	captcha := flags.String("captcha", "", "")
-	challenge := flags.String("challenge", "", "")
+	verification := flags.String("verificacao", "", "")
 	tray := flags.Bool("bandeja", false, "")
 	if err := flags.Parse(os.Args[1:]); err != nil {
-		*service, *install, *uninstall, *captcha = false, false, false, ""
+		*service, *install, *uninstall, *verification = false, false, false, ""
 	}
 
 	switch {
-	case *captcha != "":
+	case *verification != "":
 		// Só abre a página de verificação do próprio Proton, nunca um endereço qualquer.
-		if !strings.HasPrefix(*captcha, protonAPI+"/core/v4/captcha?") {
-			os.Exit(writeCaptchaResult(*result, "", errors.New("endereço de verificação inesperado")))
+		if !validVerificationURL(*verification) {
+			os.Exit(verificationExit(os.Stdout, errors.New("endereço de verificação inesperado")))
 		}
-		token, err := runCaptchaWindow(*captcha, *challenge)
-		os.Exit(writeCaptchaResult(*result, token, err))
+		os.Exit(verificationExit(os.Stdout, runVerificationWindow(*verification)))
 	case *service:
 		if err := runService(); err != nil {
 			os.Exit(1)
