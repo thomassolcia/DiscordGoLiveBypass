@@ -1,0 +1,130 @@
+'use strict';
+
+// O que a página pede ao Go, respondido com dados inventados. Os nomes, endereços e números
+// daqui não são de ninguém. As opções vão no endereço:
+//
+//   tela=inicio|painel          primeira tela ou painel
+//   estado=ligado|conectando|sem_resposta|desligado|erro
+//   modo=transmissao|completo   transmissoes=N
+//   saida=us|br|erro|esperando  o que o Discord vê
+//   validade=dias               quanto falta para o arquivo do Proton vencer
+//   tema=claro|escuro           versao=v9.9.9 mostra o aviso de versão nova
+//   servico=antigo|parado       erro=texto
+//   discord=aberto              Discord já aberto quando o túnel liga
+//   abrir=config|troca|proton|codigo|paises|verificacao|fechar|desligando|remover
+(() => {
+  const q = new URLSearchParams(location.search);
+  const op = (nome, padrao) => q.get(nome) ?? padrao;
+  const espera = (valor, ms = 0) => new Promise((ok) => setTimeout(() => ok(valor), ms));
+
+  const daqui = (dias) => new Date(Date.now() + dias * 864e5).toISOString().slice(0, 10);
+  let estado = op('estado', 'ligado');
+  let modo = op('modo', 'transmissao');
+  let inicia = true;
+  let prefs = { tema: op('tema', 'sistema'), abrir_discord: true, ao_fechar: 'perguntar' };
+  const erros = {
+    sem_resposta: 'o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder',
+    erro: 'não consegui criar o adaptador de rede do túnel: acesso negado',
+  };
+
+  const app = () => {
+    const painel = op('tela', 'inicio') === 'painel';
+    const parado = op('servico') === 'parado';
+    return {
+      version: 'v2.3.0',
+      installed: painel,
+      service_running: painel && !parado,
+      needs_update: op('servico') === 'antigo',
+      discord_open: op('discord') === 'aberto' ? ['Discord Canary'] : [],
+      discord: 'Discord',
+      error: '',
+      status: painel && !parado ? {
+        version: op('servico') === 'antigo' ? 'v2.2.0' : 'v2.3.0',
+        enabled: estado !== 'desligado',
+        has_conf: true,
+        state: estado,
+        error: q.get('erro') ?? erros[estado] ?? '',
+        server: 'US-FREE#57',
+        endpoint: '203.0.113.57:51820',
+        mode: modo,
+        expires: q.has('validade') ? daqui(Number(q.get('validade'))) : '',
+        routes: estado === 'ligado' ? 14 : 0,
+        streams: Number(op('transmissoes', 0)),
+        handshake_s: estado === 'ligado' ? 42 : -1,
+        rx: 48_300_000,
+        tx: 312_000_000,
+        autostart: inicia,
+      } : undefined,
+    };
+  };
+
+  const arquivo = {
+    path: 'C:\\Users\\voce\\Downloads\\wg-US-FREE-57.conf', name: 'wg-US-FREE-57.conf',
+    server: 'US-FREE#57', endpoint: '203.0.113.57:51820', modified: '26/12 15:04', origin: 'downloads',
+  };
+  const paises = [
+    { code: 'US', label: 'Estados Unidos', melhor: 'US-FREE#57', quantos: 41 },
+    { code: 'NL', label: 'Holanda', melhor: 'NL-FREE#12', quantos: 28 },
+    { code: 'JP', label: 'Japão', melhor: 'JP-FREE#3', quantos: 9 },
+  ];
+
+  window.go = { main: { App: {
+    Estado: () => espera(app()),
+    Preferencias: () => espera({ ...prefs }),
+    SalvarPreferencias: (novas) => { prefs = { ...novas }; return espera({ ...prefs }); },
+    Candidatos: () => espera(op('arquivos') === 'nenhum' ? [] : [{ ...arquivo }]),
+    EscolherArquivo: () => espera({ ...arquivo }),
+    ConferirSaida: () => {
+      switch (op('saida', 'us')) {
+        case 'br': return espera({ country: 'BR', label: 'Brasil (BR)', ip: '203.0.113.9', ms: 31, blocked: true });
+        case 'erro': return Promise.reject('a resposta demorou demais, a conexao pode estar instavel');
+        case 'esperando': return new Promise(() => {});
+      }
+      return espera({ country: 'US', label: 'Estados Unidos (US)', ip: '203.0.113.57', ms: 168, blocked: false });
+    },
+    Ligar: () => { estado = 'conectando'; setTimeout(() => { estado = 'ligado'; }, 2500); return espera(app(), 400); },
+    Desligar: () => { estado = 'desligado'; return espera(app(), 400); },
+    TrocarModo: (novo) => { modo = novo; return espera(app(), 200); },
+    IniciarComWindows: (ligar) => { inicia = ligar; return espera(app(), 200); },
+    Ativar: () => { q.set('tela', 'painel'); return espera(app(), 900); },
+    TrocarArquivo: () => espera(app(), 600),
+    Atualizar: () => { q.delete('servico'); return espera(app(), 900); },
+    AbrirDiscord: () => espera('Discord', 300),
+    ReiniciarDiscord: () => { q.delete('discord'); return espera(['Discord Canary'], 1200); },
+    VersaoNova: () => espera(op('versao', '')),
+    ProtonEntrar: ({ codigo }) => espera(codigo ? { etapa: 'paises', paises } : { etapa: 'codigo' }, 700),
+    ProtonGerar: () => espera({ ...arquivo, path: 'proton://gerado', name: 'Gerado pela sua conta', origin: 'proton', modified: 'agora' }, 900),
+    ProtonCancelar: () => espera(),
+    PararEFechar: () => espera(null, 900),
+    FecharParaBandeja: () => espera(),
+    Desinstalar: () => espera(),
+    AbrirProton: () => espera(), AbrirAjuda: () => espera(), AbrirRelease: () => espera(), AbrirCadastroProton: () => espera(),
+  } } };
+
+  const ouvintes = {};
+  window.runtime = { EventsOn: (nome, fn) => { ouvintes[nome] = fn; } };
+  window.previa = { emitir: (nome, ...dados) => ouvintes[nome]?.(...dados) };
+
+  // Abre a parte pedida depois de a página terminar de carregar, pelos mesmos botões que a
+  // pessoa usaria.
+  const clicar = (seletor) => document.querySelector(seletor)?.click();
+  const passos = {
+    config: () => clicar('[data-acao="abrir-config"]'),
+    troca: () => clicar('[data-acao="abrir-troca"]'),
+    proton: () => clicar('[data-aba="proton"]'),
+    codigo: () => { clicar('[data-aba="proton"]'); clicar('[data-acao="proton-entrar"]'); },
+    verificacao: () => { clicar('[data-aba="proton"]'); window.previa.emitir('proton-verificacao'); },
+    fechar: () => window.previa.emitir('pedido-fechar', true),
+    desligando: () => window.previa.emitir('desligando'),
+    remover: () => clicar('[data-acao="pedir-remocao"]'),
+    paises: async () => {
+      passos.codigo();
+      await espera(null, 1000);
+      const campo = document.querySelector('[data-campo="codigo"]');
+      campo.value = '123456';
+      campo.dispatchEvent(new Event('input', { bubbles: true }));
+      clicar('[data-acao="proton-entrar"]');
+    },
+  };
+  window.addEventListener('load', () => setTimeout(() => passos[op('abrir')]?.(), 300));
+})();

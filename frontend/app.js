@@ -22,9 +22,9 @@ const s = {
   troca: false,
   pedidoFechar: null,
   lembrarFechar: false,
-  modoTrocado: false,
+  modoTrocadoEm: 0,
   iniciarComWindows: true,
-  config: false,
+  desligando: false,
   proton: novoProton(),
 };
 
@@ -44,18 +44,13 @@ const icones = {
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',
   arquivo: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   soltar: '<path d="M12 15V4"/><path d="m7 9 5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>',
-  servidor: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   escudo: '<path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6z"/>',
-  raio: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
-  janela: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
-  globo: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/>',
   sistema: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   claro: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   escuro: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/>',
   externo: '<path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M19 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6"/>',
   recarregar: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
   trocar: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
-  ajustes: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
 
 function icone(nome, preenchido = false) {
@@ -127,7 +122,9 @@ async function atualizar() {
   }
   const st = s.app?.status;
   if (st?.state === 'ligado') {
-    if (Date.now() - s.conferidoEm > 60000) conferirSaida();
+    // Escondida na bandeja, a janela continua sabendo do túnel, mas não precisa perguntar ao
+    // Discord de onde ele a vê.
+    if (!document.hidden && Date.now() - s.conferidoEm > 60000) conferirSaida();
   } else {
     s.saida = null;
     s.conferidoEm = 0;
@@ -137,12 +134,17 @@ async function atualizar() {
 }
 
 async function conferirSaida() {
-  s.conferidoEm = Date.now();
+  const pedido = Date.now();
+  s.conferidoEm = pedido;
+  let saida;
   try {
-    s.saida = await go().ConferirSaida();
+    saida = await go().ConferirSaida();
   } catch (e) {
-    s.saida = { erro: String(e) };
+    saida = { erro: String(e) };
   }
+  // Resposta de antes de o túnel desligar, ou de o servidor mudar, já não vale.
+  if (s.conferidoEm !== pedido) return;
+  s.saida = saida;
   desenhar();
 }
 
@@ -196,9 +198,8 @@ async function carregarCandidatos() {
 function avisos() {
   const app = s.app;
   let html = '';
-  // Com a troca de servidor ou as configurações abertas, o erro aparece dentro delas, onde a
-  // pessoa está olhando.
-  if (s.erro && !s.troca && !s.config) html += faixaErro(s.erro, 'erro');
+  // Com uma janela aberta por cima, o erro aparece dentro dela, onde a pessoa está olhando.
+  if (s.erro && !s.troca && !s.pedidoFechar) html += faixaErro(s.erro, 'erro');
   if (app?.error) html += faixaErro(app.error, 'erro-servico');
   if (app?.installed && !app.service_running) {
     html += `<div class="faixa atencao" data-chave="parado"><span>O serviço do túnel está instalado, mas parado.</span>
@@ -311,16 +312,70 @@ function escolhaArquivo(textoSoltar) {
     </div>`;
 }
 
-function marcarAbrirDiscord() {
-  const nome = s.app?.discord || 'Discord';
-  return `<label class="marcar">
-      <input type="checkbox" data-pref="abrir_discord" ${s.prefs.abrir_discord ? 'checked' : ''}>
-      <span>Abrir o ${esc(nome)} quando o túnel ligar</span>
-    </label>`;
+// O desenho do caminho é o que explica o programa: o que sai pela VPN e o que continua na
+// conexão da pessoa. A primeira tela usa o mesmo desenho, com um exemplo.
+function caminho({ classe, origem, detalhe, meio = '', destino, info = '' }) {
+  return `<div class="caminho ${classe}">
+      <span class="ponta"><b>${origem}</b><small>${detalhe}</small></span>
+      <span class="trilho"><i></i>${meio ? `<span class="meio">${meio}</span>` : ''}<i></i></span>
+      <span class="ponta destino"><b>${destino}</b><small>${info}</small></span>
+    </div>`;
+}
+
+function caminhoDireto(origem) {
+  return caminho({ classe: 'direto', origem, detalhe: 'e o resto do computador', destino: 'Sua conexão', info: 'sem atraso a mais' });
+}
+
+function caminhos(st, saida) {
+  const completo = st.mode === 'completo';
+  const tunel = {
+    classe: 'tunel',
+    origem: completo ? 'O Discord inteiro' : 'Go Live',
+    detalhe: completo ? 'voz, câmera e transmissão' : 'e o texto das mensagens',
+    meio: `${icone('escudo')} ${esc(st.server || 'VPN')}`,
+    destino: 'Fora do Brasil',
+  };
+  switch (st.state) {
+    case 'ligado':
+      if (!saida) {
+        tunel.destino = 'Conferindo…';
+        tunel.info = 'o país que o Discord vê';
+      } else if (saida.erro) {
+        tunel.destino = 'Não deu para conferir';
+        tunel.info = esc(saida.erro);
+      } else {
+        tunel.destino = esc(saida.label.replace(/ \(\w+\)$/, ''));
+        tunel.info = `${esc(saida.ip)} · ${saida.ms} ms`;
+        if (saida.blocked) tunel.classe = 'tunel falho';
+      }
+      if (st.streams > 0) tunel.classe += ' passando';
+      break;
+    case 'conectando':
+      tunel.classe = 'tunel abrindo';
+      tunel.destino = 'Conectando…';
+      tunel.info = 'esperando o servidor';
+      break;
+    case 'desligado':
+      tunel.classe = 'tunel fechado';
+      tunel.destino = 'Bloqueado';
+      tunel.info = 'o Discord vê o Brasil';
+      break;
+    default:
+      tunel.classe = 'tunel falho fechado';
+      tunel.destino = 'Parado';
+      tunel.info = 'o Go Live fica bloqueado';
+  }
+  return `<div class="caminhos">
+      ${caminho(tunel)}
+      ${caminhoDireto(completo ? 'Jogos e navegador' : 'Voz, imagens e arquivos')}
+    </div>`;
+}
+
+function marcar(atributos, ligado, texto) {
+  return `<label class="marcar"><input type="checkbox" ${atributos} ${ligado ? 'checked' : ''}><span>${texto}</span></label>`;
 }
 
 function telaInicial() {
-  const jaInstalado = s.app?.service_running;
   // Na aba do Proton, o arquivo marcado na outra aba não é o que a pessoa está olhando.
   const pronto = s.proton.aba === 'arquivo' && s.escolhido && !s.escolhido.error;
   const ativando = s.ocupado === 'ativar';
@@ -328,152 +383,100 @@ function telaInicial() {
   return `${avisos()}
     <div class="inicio" data-chave="inicio">
       <section class="apresentacao">
-        <span class="rotulo">Go Live no Brasil</span>
         <h1>Seu Go Live de volta no Discord</h1>
-        <p>Um túnel WireGuard leva só o Go Live do Discord para fora do Brasil. A voz da chamada, o jogo, o navegador e o resto do computador continuam na sua conexão.</p>
-        <ul class="vantagens">
-          <li><span class="icone">${icone('escudo')}</span><div><b>Só a transmissão passa pela VPN</b><span>Voz sem atraso e nada de ping alto no jogo.</span></div></li>
-          <li><span class="icone">${icone('raio')}</span><div><b>Liga com o Windows, à vista</b><span>O ícone fica na bandeja, perto do relógio, e isso se desliga nas configurações.</span></div></li>
-          <li><span class="icone">${icone('janela')}</span><div><b>Sem janela preta</b><span>A permissão de administrador é pedida uma vez só.</span></div></li>
-        </ul>
-        <div class="cartao dica">
-          <h2>${icone('globo')} Ainda não tem o arquivo?</h2>
+        <p>Só a transmissão sai do Brasil, por uma VPN gratuita. A voz da chamada, o jogo e o resto do computador continuam na sua conexão.</p>
+        <div class="cartao exemplo"><div class="caminhos">
+          ${caminho({ classe: 'tunel', origem: 'Go Live', detalhe: 'e o texto das mensagens', meio: `${icone('escudo')} VPN`, destino: 'Fora do Brasil', info: 'Go Live liberado' })}
+          ${caminhoDireto('Voz da chamada')}
+        </div></div>
+        <div class="dica">
+          <h2>Ainda não tem o arquivo da VPN?</h2>
           <ol>
             <li>Crie uma conta gratuita no <b>Proton VPN</b>.</li>
             <li>Em <b>Downloads</b>, vá até <b>WireGuard configuration</b>.</li>
             <li>Escolha <b>Windows</b> e um servidor gratuito fora do Brasil.</li>
-            <li>Clique em <b>Create</b> e baixe. O arquivo aparece aqui sozinho.</li>
+            <li>Clique em <b>Create</b> e baixe. Ele aparece aqui sozinho.</li>
           </ol>
           <button class="link" data-acao="proton">${icone('externo')} Abrir a página do Proton</button>
         </div>
       </section>
 
-      <div class="coluna">
-        <section class="cartao passos">
-          <h2><span class="passo">1</span> Arquivo da VPN</h2>
-          ${escolhaArquivo('Arraste o arquivo <b>.conf</b> para cá')}
-          <hr>
-          <h2><span class="passo">2</span> Ativar</h2>
-          ${marcarAbrirDiscord()}
-          <label class="marcar">
-            <input type="checkbox" data-iniciar ${s.iniciarComWindows ? 'checked' : ''}>
-            <span>Iniciar com o Windows, com o ícone na bandeja</span>
-          </label>
-          <button class="principal grande largo" data-acao="ativar" ${pronto && !s.ocupado ? '' : 'disabled'}
-            title="${jaInstalado ? 'O serviço do túnel já está instalado' : 'O Windows pede permissão de administrador uma única vez'}">
-            ${ativando ? 'Ativando…' : 'Ativar'}</button>
-        </section>
-      </div>
+      <section class="cartao passos">
+        <h2>Escolha o arquivo da VPN</h2>
+        ${escolhaArquivo('Arraste o arquivo <b>.conf</b> para cá')}
+        <div class="fecho">
+          ${marcar('data-pref="abrir_discord"', s.prefs.abrir_discord, `Abrir o ${esc(s.app?.discord || 'Discord')} quando o túnel ligar`)}
+          ${marcar('data-iniciar', s.iniciarComWindows, 'Iniciar com o Windows, com o ícone perto do relógio')}
+          <button class="principal grande largo" data-acao="ativar" ${pronto && !s.ocupado ? '' : 'disabled'}>${ativando ? 'Ativando…' : 'Ativar o Go Live'}</button>
+          <p class="nota">${s.app?.service_running ? 'O serviço do túnel já está instalado.' : 'O Windows pede permissão de administrador uma única vez.'}</p>
+        </div>
+      </section>
     </div>`;
 }
 
-function cartaoEstado(st) {
-  const app = s.app;
-  let classe = 'ruim';
-  let simbolo = icone('alerta');
-  let titulo = 'Algo deu errado';
-  let detalhe = esc(frase(st.error));
+// O que dizer de cada estado. O detalhe já vem pronto para a página.
+function resumoEstado(st) {
   // Um Discord aberto antes do túnel precisa reiniciar. O aviso entra no lugar da frase do
   // estado e o botão principal vira o de reiniciar, sem o cartão crescer.
-  const abertos = app.discord_open || [];
+  const abertos = s.app.discord_open || [];
+  const nome = abertos.length === 1 ? abertos[0] : 'Discord';
   const reiniciar = st.state === 'ligado' && s.avisoDiscord && abertos.length > 0 && !s.saida?.blocked;
-  const nomeAberto = abertos.length === 1 ? abertos[0] : 'Discord';
 
   switch (st.state) {
     case 'ligado':
       if (s.saida?.blocked) {
-        titulo = 'O Discord ainda vê o Brasil';
-        detalhe = 'O servidor escolhido não tirou você do Brasil. Troque o arquivo da VPN por outro servidor.';
-        classe = 'alerta';
-      } else {
-        titulo = 'Go Live liberado';
-        detalhe = reiniciar
-          ? `<span class="atencao-texto">O ${esc(nomeAberto)} já estava aberto. Reinicie para ele entrar no túnel.</span>`
-          : s.modoTrocado
-            ? '<span class="atencao-texto">Modo trocado. Saia e entre de novo na chamada.</span>'
-            : st.mode === 'completo'
-              ? 'O Discord inteiro está passando pelo túnel.'
-              : st.streams > 0
-                ? 'A transmissão está passando pelo túnel.'
-                : 'Só o Go Live passa pelo túnel.';
-        classe = 'ok';
-        simbolo = icone('check');
+        return { classe: 'alerta', simbolo: 'alerta', titulo: 'O Discord ainda vê o Brasil', trocar: true,
+          detalhe: 'Este servidor não tirou você do Brasil. Troque por outro.' };
       }
-      break;
+      if (reiniciar) {
+        return { classe: 'ok', simbolo: 'check', titulo: 'Go Live liberado', reiniciar: nome,
+          detalhe: `<span class="atencao-texto">O ${esc(nome)} já estava aberto. Reinicie para ele entrar no túnel.</span>` };
+      }
+      return { classe: 'ok', simbolo: 'check', titulo: 'Go Live liberado',
+        detalhe: Date.now() - s.modoTrocadoEm < 120000
+          ? '<span class="atencao-texto">Modo trocado. Saia e entre de novo na chamada para valer.</span>'
+          : st.streams > 0 ? 'Tem transmissão passando pelo túnel agora.' : 'Abra o Discord e transmita como antes.' };
     case 'conectando':
-      titulo = 'Conectando…';
-      detalhe = 'Esperando o servidor da VPN responder.';
-      classe = 'espera';
-      simbolo = icone('gira');
-      break;
-    case 'sem_resposta':
-      titulo = 'Servidor sem resposta';
-      classe = 'alerta';
-      break;
+      return { classe: 'espera', simbolo: 'gira', titulo: 'Conectando…', detalhe: 'Leva alguns segundos.' };
     case 'desligado':
-      titulo = 'Túnel desligado';
-      detalhe = 'O Discord sai pela sua conexão normal, sem Go Live.';
-      classe = 'desligado';
-      simbolo = icone('power');
-      break;
+      return { classe: 'desligado', simbolo: 'power', titulo: 'Túnel desligado', detalhe: 'O Discord funciona pela sua conexão, sem Go Live.' };
+    case 'sem_resposta':
+      return { classe: 'alerta', simbolo: 'alerta', titulo: 'Servidor sem resposta', trocar: true, detalhe: esc(frase(st.error)) };
   }
+  return { classe: 'ruim', simbolo: 'alerta', titulo: 'Algo deu errado', detalhe: esc(frase(st.error)) };
+}
 
-  let saida = '';
-  if (st.state === 'ligado') {
-    if (!s.saida) {
-      saida = `<div class="saida"><span class="pais">··</span><span class="textos"><b>Conferindo o que o Discord vê…</b></span></div>`;
-    } else if (s.saida.erro) {
-      saida = `<div class="saida"><span class="pais">?</span><span class="textos"><b>Não deu para conferir a saída</b><small>${esc(frase(s.saida.erro))}</small></span></div>`;
-    } else {
-      saida = `<div class="saida"><span class="pais">${esc(s.saida.country)}</span>
-        <span class="textos"><b>O Discord vê você em ${esc(s.saida.label.replace(/ \(\w+\)$/, ''))}</b>
-        <small>IP ${esc(s.saida.ip)} · ${s.saida.ms} ms</small></span></div>`;
+function cartaoEstado(st) {
+  const r = resumoEstado(st);
+  const ocupado = s.ocupado ? 'disabled' : '';
+  let botoes = '';
+  if (!st.enabled) {
+    botoes = `<button class="principal grande" data-acao="ligar" ${ocupado}>${icone('power')} ${s.ocupado === 'ligar' ? 'Ligando…' : 'Ligar o túnel'}</button>`;
+  } else {
+    if (r.reiniciar) {
+      botoes = `<button class="principal grande" data-acao="reiniciar" ${ocupado}>${icone('recarregar')} ${s.ocupado === 'reiniciar' ? 'Reiniciando…' : `Reiniciar o ${esc(r.reiniciar)}`}</button>`;
+    } else if (r.trocar) {
+      botoes = `<button class="principal grande" data-acao="abrir-troca" ${ocupado}>${icone('trocar')} Trocar de servidor</button>`;
+    } else if (s.app.discord) {
+      botoes = `<button class="principal grande" data-acao="abrir-discord" ${ocupado}>${icone('play', true)} Abrir o ${esc(s.app.discord)}</button>`;
     }
+    botoes += `<button class="grande" data-acao="desligar" ${ocupado}>${icone('power')} ${s.ocupado === 'desligar' ? 'Desligando…' : 'Desligar'}</button>`;
   }
-
-  let discord = app.discord
-    ? `<button class="principal grande" data-acao="abrir-discord" ${s.ocupado ? 'disabled' : ''}>${icone('play', true)} Abrir o ${esc(app.discord)}</button>`
-    : '';
-  if (reiniciar) {
-    discord = `<button class="principal grande" data-acao="reiniciar" ${s.ocupado ? 'disabled' : ''}>${icone('recarregar')}
-      ${s.ocupado === 'reiniciar' ? 'Reiniciando…' : `Reiniciar o ${esc(nomeAberto)}`}</button>`;
-  }
-  const alternar = st.enabled
-    ? `<button class="grande" data-acao="desligar" ${s.ocupado ? 'disabled' : ''}>${icone('power')} ${s.ocupado === 'desligar' ? 'Desligando…' : 'Desligar'}</button>`
-    : `<button class="principal grande" data-acao="ligar" ${s.ocupado ? 'disabled' : ''}>${icone('power')} ${s.ocupado === 'ligar' ? 'Ligando…' : 'Ligar o túnel'}</button>`;
-
-  return `<section class="cartao estado ${classe}">
+  return `<section class="cartao estado ${r.classe}">
       <div class="topo">
-        <span class="selo">${simbolo}</span>
-        <div><div class="titulo">${esc(titulo)}</div><div class="detalhe">${detalhe}</div></div>
+        <span class="selo">${icone(r.simbolo)}</span>
+        <div class="textos" role="status"><h1>${r.titulo}</h1><p>${r.detalhe}</p></div>
+        <div class="acoes">${botoes}</div>
       </div>
-      ${saida}
-      <div class="acoes">${st.enabled ? discord + alternar : alternar}</div>
+      ${caminhos(st, s.saida)}
     </section>`;
 }
 
 const textoFechar = { perguntar: 'Perguntar', bandeja: 'Ir para a bandeja', parar: 'Desligar e fechar' };
 
-// O painel mostra as escolhas que mudam o que roda no computador, para a pessoa saber delas
-// sem procurar. Um serviço de antes da 2.2 não diz o modo, e um de antes da 2.3 não diz se
-// inicia com o Windows: a linha que ele não sabe responder some.
-function cartaoConfig(st) {
-  const linha = (rotulo, valor, chave) => `<div class="par" data-chave="${chave}"><span>${rotulo}</span><b>${valor}</b></div>`;
-  return `<section class="cartao resumo" data-chave="cartao-config">
-      <h2>Configurações</h2>
-      ${st.mode ? linha('Pela VPN', st.mode === 'completo' ? 'O Discord inteiro' : 'Só o Go Live', 'resumo-modo') : ''}
-      ${st.autostart !== undefined ? linha('Iniciar com o Windows', st.autostart ? 'Sim, na bandeja' : 'Não', 'resumo-iniciar') : ''}
-      ${linha('Abrir o Discord ao ligar', s.prefs.abrir_discord ? 'Sim' : 'Não', 'resumo-abrir')}
-      ${linha('Ao clicar no X', textoFechar[s.prefs.ao_fechar] || 'Perguntar', 'resumo-fechar')}
-      <div class="acoes fim">
-        <button class="grande" data-acao="abrir-config" ${s.ocupado ? 'disabled' : ''}>${icone('ajustes')} Mudar configurações</button>
-      </div>
-    </section>`;
-}
-
 function ajuste(titulo, texto, controle, comoRotulo = false) {
   const tag = comoRotulo ? 'label' : 'div';
-  return `<${tag} class="ajuste">
+  return `<${tag} class="ajuste" data-chave="${esc(titulo)}">
       <span class="textos"><b>${titulo}</b><small>${texto}</small></span>
       ${controle}
     </${tag}>`;
@@ -483,78 +486,74 @@ function interruptor(atributos, ligado) {
   return `<input type="checkbox" role="switch" class="chave" ${atributos} ${ligado ? 'checked' : ''}>`;
 }
 
-function modalConfig() {
-  if (!s.config || !s.app?.status) return '';
-  const st = s.app.status;
+// As escolhas que mudam o que roda no computador ficam à vista, para a pessoa saber delas sem
+// procurar. Um serviço de antes da 2.2 não diz o modo, e um de antes da 2.3 não diz se inicia
+// com o Windows: a linha que ele não sabe responder some.
+function cartaoConfig(st) {
   const ocupado = s.ocupado ? 'disabled' : '';
   const nome = esc(s.app.discord || 'Discord');
-
-  let tunel = '';
+  const completo = st.mode === 'completo';
+  let linhas = '';
   if (st.mode) {
-    const aviso = s.modoTrocado ? '<span class="atencao-texto">Saia e entre de novo na chamada para valer.</span> ' : '';
-    const explicacao = st.mode === 'completo'
-      ? 'A câmera funciona, mas a voz passa pela VPN, com mais atraso.'
-      : 'Voz e mensagens seguem direto, sem atraso. A câmera não abre para quem assiste.';
-    tunel += ajuste('Pela VPN', aviso + explicacao, `<span class="segmentos" role="radiogroup" aria-label="Pela VPN">
-        <button role="radio" data-modo="transmissao" aria-checked="${st.mode !== 'completo'}" ${ocupado}>Só o Go Live</button>
-        <button role="radio" data-modo="completo" aria-checked="${st.mode === 'completo'}" ${ocupado}>O Discord inteiro</button>
+    linhas += ajuste('Pela VPN', completo
+      ? 'A câmera funciona, mas a voz atrasa mais.'
+      : 'Voz sem atraso, mas a câmera não abre para quem assiste.', `<span class="segmentos" role="radiogroup" aria-label="Pela VPN">
+        <button role="radio" data-modo="transmissao" aria-checked="${!completo}" ${ocupado}>Só o Go Live</button>
+        <button role="radio" data-modo="completo" aria-checked="${completo}" ${ocupado}>O Discord inteiro</button>
       </span>`);
   }
   if (st.autostart !== undefined) {
-    tunel += ajuste('Iniciar com o Windows',
-      'O túnel liga com o computador e o ícone fica na bandeja, perto do relógio. Desligado, nada do programa roda até você abri-lo.',
-      interruptor(`data-autostart ${ocupado}`, st.autostart), true);
+    linhas += ajuste('Iniciar com o Windows', st.autostart
+      ? 'O túnel liga junto, com o ícone perto do relógio.'
+      : 'Nada do programa roda até você abri-lo.', interruptor(`data-autostart ${ocupado}`, st.autostart), true);
   }
-
-  const fechar = Object.entries(textoFechar).map(([valor, texto]) =>
-    `<option value="${valor}" ${s.prefs.ao_fechar === valor ? 'selected' : ''}>${texto}</option>`).join('');
-
-  return `<div class="fundo-modal" data-acao="fechar-config" data-chave="modal-config">
-      <section class="modal config" role="dialog" aria-modal="true" aria-labelledby="titulo-config">
-        <h2 id="titulo-config">Configurações</h2>
-        ${s.erro ? faixaErro(s.erro, 'erro-config') : ''}
-        ${tunel ? `<h3 class="secao">Túnel</h3>${tunel}` : ''}
-        <h3 class="secao">Janela</h3>
-        ${ajuste(`Abrir o ${nome} quando o túnel ligar`, 'Quando você ativa ou liga o túnel por aqui.',
-          interruptor('data-pref="abrir_discord"', s.prefs.abrir_discord), true)}
-        ${ajuste('Ao clicar no X', 'Minimizar sempre leva a janela para a bandeja.', `<select data-pref="ao_fechar">${fechar}</select>`)}
-        <div class="rodape-modal">
-          <span></span>
-          <button class="principal" data-acao="fechar-config">Pronto</button>
-        </div>
-      </section>
-    </div>`;
+  linhas += ajuste(`Abrir o ${nome} ao ligar o túnel`, 'Se ele ainda não estiver aberto.',
+    interruptor('data-pref="abrir_discord"', s.prefs.abrir_discord), true);
+  linhas += ajuste('Ao clicar no X', 'Minimizar sempre leva para perto do relógio.',
+    `<select data-pref="ao_fechar" aria-label="Ao clicar no X">${Object.entries(textoFechar).map(([valor, texto]) =>
+      `<option value="${valor}" ${s.prefs.ao_fechar === valor ? 'selected' : ''}>${texto}</option>`).join('')}</select>`);
+  return `<section class="cartao" data-chave="cartao-config"><h2>Configurações</h2>${linhas}</section>`;
 }
 
-// Duas linhas de dois cartões. A grade iguala a altura dos cartões de cada linha, e o que
-// cresce num deles cresce a linha inteira junto.
+// Só o arquivo gerado pela conta do Proton diz até quando vale.
+function validade(expira, agora = new Date()) {
+  if (!expira) return '';
+  const [ano, mes, dia] = expira.split('-').map(Number);
+  const hoje = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate());
+  const dias = Math.round((new Date(ano, mes - 1, dia) - hoje) / 864e5);
+  const data = `${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${ano}`;
+  if (dias < 0) return `<p class="validade vencida">Venceu em ${data}. Troque o arquivo para o Go Live voltar.</p>`;
+  if (dias > 14) return `<p class="validade">Vale até ${data}</p>`;
+  const quando = dias === 0 ? 'hoje' : dias === 1 ? 'amanhã' : `em ${dias} dias`;
+  return `<p class="validade perto">Vence ${quando}. Gere outro arquivo antes disso.</p>`;
+}
+
+function cartaoServidor(st) {
+  const par = (rotulo, valor) => `<div class="par"><span>${rotulo}</span><b>${valor}</b></div>`;
+  return `<section class="cartao servidor">
+      <div class="cabeca">
+        <h2>Servidor da VPN</h2>
+        <button data-acao="abrir-troca" ${s.ocupado ? 'disabled' : ''}>${icone('trocar')} Trocar</button>
+      </div>
+      <div class="nome-servidor"><b>${esc(st.server || '-')}</b><small>${esc(st.endpoint || '')}</small></div>
+      ${validade(st.expires)}
+      <div class="dados">
+        ${par('Última resposta', st.handshake_s < 0 ? 'nenhuma ainda' : `há ${st.handshake_s} s`)}
+        ${par('Recebido', bytes(st.rx))}
+        ${par('Enviado', bytes(st.tx))}
+        ${st.mode === 'transmissao' ? par('Transmissões agora', st.streams || 0) : ''}
+        ${par('Rotas no túnel', st.routes)}
+      </div>
+    </section>`;
+}
+
 function painel() {
   const st = s.app.status;
-  const handshake = st.handshake_s < 0 ? 'nenhum ainda' : `há ${st.handshake_s} s`;
-
   return `${avisos()}
     <div class="painel" data-chave="painel">
       ${cartaoEstado(st)}
-      <section class="cartao">
-        <h2>Servidor da VPN</h2>
-        <div class="servidor">
-          <span class="icone">${icone('servidor')}</span>
-          <div><b>${esc(st.server || '-')}</b><small>${esc(st.endpoint || '')}</small></div>
-        </div>
-        <p class="pequeno">Dá para trocar por outro arquivo <b>.conf</b> ou gerar um novo pela sua conta do Proton. Arrastar o arquivo para a janela também funciona.</p>
-        <div class="acoes fim">
-          <button class="grande" data-acao="abrir-troca" ${s.ocupado ? 'disabled' : ''}>${icone('trocar')} Trocar de servidor</button>
-        </div>
-      </section>
       ${cartaoConfig(st)}
-      <section class="cartao">
-        <h2>Detalhes técnicos</h2>
-        <div class="par"><span>Último handshake</span><b>${esc(handshake)}</b></div>
-        <div class="par"><span>Recebido / enviado</span><b>${bytes(st.rx)} / ${bytes(st.tx)}</b></div>
-        <div class="par"><span>Rotas do Discord no túnel</span><b>${st.routes}</b></div>
-        ${st.mode === 'transmissao' ? `<div class="par" data-chave="transmissoes"><span>Transmissões no túnel</span><b>${st.streams || 0}</b></div>` : ''}
-        <div class="par"><span>Versão do serviço</span><b>${esc(st.version)}</b></div>
-      </section>
+      ${cartaoServidor(st)}
     </div>`;
 }
 
@@ -570,7 +569,7 @@ function modalTroca() {
     : '';
   return `<div class="fundo-modal" data-acao="fechar-troca" data-chave="modal-troca">
       <section class="modal largo" role="dialog" aria-modal="true" aria-labelledby="titulo-troca">
-        <h2 id="titulo-troca">Trocar o servidor da VPN</h2>
+        <h2 id="titulo-troca">Trocar de servidor</h2>
         ${s.erro ? faixaErro(s.erro, 'erro-troca') : ''}
         ${escolhaArquivo('Arraste outro arquivo <b>.conf</b> para cá')}
         <div class="linha-acoes rodape-modal">
@@ -598,6 +597,13 @@ function desenharRodape() {
 // A pergunta do X. Deixar na bandeja vem primeiro porque é o que mantém o Go Live
 // funcionando, e é o que a maioria das pessoas quer ao fechar a janela.
 function modalFechar() {
+  if (s.desligando) {
+    return `<div class="fundo-modal" data-chave="modal-desligando">
+      <section class="modal" role="alertdialog" aria-modal="true" aria-label="Desligando o túnel" tabindex="-1">
+        <div class="esperando">${icone('gira')}<span>Desligando o túnel. A janela fecha em seguida.</span></div>
+      </section>
+    </div>`;
+  }
   const pedido = s.pedidoFechar;
   if (!pedido) return '';
   const ocupado = s.ocupado === 'fechar' ? 'disabled' : '';
@@ -605,14 +611,15 @@ function modalFechar() {
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="titulo-fechar">
         <h2 id="titulo-fechar">Fechar o DiscordGoLiveBypass?</h2>
         <p>${pedido.bandeja
-          ? 'Na bandeja, perto do relógio, o túnel continua ligado e o Go Live segue funcionando. Desligar o túnel faz o Discord voltar para a sua conexão normal, sem Go Live.'
-          : 'Desligar o túnel faz o Discord voltar para a sua conexão normal, sem Go Live.'}</p>
+          ? 'Na bandeja, perto do relógio, o Go Live continua funcionando. Desligando, o Discord volta para a sua conexão, sem Go Live.'
+          : 'Com o túnel desligado, o Discord volta para a sua conexão, sem Go Live.'}</p>
+        ${s.erro ? faixaErro(s.erro, 'erro-fechar') : ''}
         <div class="acoes">
           ${pedido.bandeja ? `<button class="principal grande" data-acao="fechar-bandeja" ${ocupado}>Deixar na bandeja</button>` : ''}
           <button class="grande perigo-cheio" data-acao="fechar-parar" ${ocupado}>${s.ocupado === 'fechar' ? 'Desligando…' : 'Desligar o túnel e fechar'}</button>
         </div>
         <div class="rodape-modal">
-          <label class="marcar"><input type="checkbox" data-lembrar ${s.lembrarFechar ? 'checked' : ''}><span>Não perguntar de novo</span></label>
+          ${marcar('data-lembrar', s.lembrarFechar, 'Não perguntar de novo')}
           <button class="link" data-acao="fechar-cancelar">Cancelar</button>
         </div>
       </section>
@@ -628,7 +635,27 @@ function desenhar() {
   document.getElementById('versao').textContent = s.app.version;
   aplicar(tela, configurado() ? painel() : telaInicial());
   aplicar(rodape, desenharRodape());
-  aplicar(sobreposicao, modalTroca() + modalConfig() + modalFechar());
+  aplicar(sobreposicao, modalTroca() + modalFechar());
+  cuidarDoFoco();
+}
+
+// Com uma janela por cima, o Tab não pode passear pelo que está atrás dela. Ao fechar, o foco
+// volta para o botão que a abriu.
+let focoAntes = null;
+let sobrepostaAntes = '';
+
+function cuidarDoFoco() {
+  const janela = sobreposicao.querySelector('.modal');
+  const atual = janela ? janela.parentElement.dataset.chave : '';
+  if (atual === sobrepostaAntes) return;
+  if (!sobrepostaAntes) focoAntes = document.activeElement;
+  sobrepostaAntes = atual;
+  for (const parte of [document.querySelector('.barra'), tela, rodape]) parte.inert = Boolean(janela);
+  if (janela) {
+    (janela.querySelector('button:not(:disabled), input, select') || janela).focus({ focusVisible: false });
+  } else if (focoAntes?.isConnected) {
+    focoAntes.focus({ focusVisible: false });
+  }
 }
 
 function aplicar(alvo, html) {
@@ -745,13 +772,6 @@ const acoes = {
     s.saida = null;
     s.conferidoEm = 0;
   }),
-  'abrir-config': () => { s.config = true; s.erro = ''; desenhar(); },
-  'fechar-config': () => {
-    if (s.ocupado) return;
-    s.config = false;
-    s.erro = '';
-    desenhar();
-  },
   'abrir-troca': () => {
     s.troca = true;
     s.escolhido = null;
@@ -773,6 +793,7 @@ const acoes = {
   reiniciar: () => acao('reiniciar', async () => {
     await go().ReiniciarDiscord();
     s.avisoDiscord = false;
+    s.modoTrocadoEm = 0;
   }),
   atualizar: () => acao('atualizar', () => go().Atualizar()),
   consertar: () => acao('consertar', () => go().Atualizar()),
@@ -791,7 +812,13 @@ const acoes = {
     await go().PararEFechar(s.lembrarFechar);
     s.pedidoFechar = null;
   }),
-  'fechar-cancelar': () => { s.pedidoFechar = null; s.lembrarFechar = false; desenhar(); },
+  'fechar-cancelar': () => {
+    if (s.ocupado) return;
+    s.pedidoFechar = null;
+    s.lembrarFechar = false;
+    s.erro = '';
+    desenhar();
+  },
   'proton-criar': () => go().AbrirCadastroProton(),
   'proton-entrar': () => acaoProton(async () => {
     const p = s.proton;
@@ -838,7 +865,7 @@ document.addEventListener('click', (evento) => {
     if (modo.disabled || modo.getAttribute('aria-checked') === 'true') return;
     acao('modo', async () => {
       await go().TrocarModo(modo.dataset.modo);
-      s.modoTrocado = true;
+      s.modoTrocadoEm = Date.now();
     });
     return;
   }
@@ -877,7 +904,6 @@ document.addEventListener('keydown', (evento) => {
   if (evento.key === 'Escape') {
     if (s.pedidoFechar) acoes['fechar-cancelar']();
     else if (s.troca) acoes['fechar-troca']();
-    else if (s.config) acoes['fechar-config']();
   }
   if (evento.key === 'Enter' && evento.target.matches('input[data-campo]')) {
     evento.preventDefault();
@@ -898,8 +924,20 @@ window.runtime.EventsOn('proton-verificacao', () => {
 });
 window.runtime.EventsOn('pedido-fechar', (temBandeja) => {
   s.pedidoFechar = { bandeja: Boolean(temBandeja) };
+  s.erro = '';
   desenhar();
 });
+window.runtime.EventsOn('desligando', () => {
+  s.desligando = true;
+  s.pedidoFechar = null;
+  desenhar();
+});
+window.runtime.EventsOn('falha-ao-desligar', (motivo) => {
+  s.desligando = false;
+  s.erro = `Não consegui desligar o túnel, e por isso a janela continua aberta: ${motivo}`;
+  desenhar();
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) atualizar(); });
 
 aplicarTema();
 go().Preferencias().then((prefs) => { s.prefs = prefs; aplicarTema(); desenhar(); }).catch(() => {});
