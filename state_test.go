@@ -45,3 +45,41 @@ func TestSessionState(t *testing.T) {
 		}
 	}
 }
+
+func TestHandshakeClock(t *testing.T) {
+	agora := time.Now()
+	var relogio handshakeClock
+	passa := func(handshake uint64, quanto time.Duration) time.Duration {
+		agora = agora.Add(quanto)
+		return relogio.observe(handshake, agora)
+	}
+
+	if age := passa(0, 0); age >= 0 {
+		t.Errorf("sem handshake: %v", age)
+	}
+	if age := passa(100, monitorInterval); age != 0 {
+		t.Errorf("primeiro handshake: %v", age)
+	}
+	for range 45 {
+		passa(100, monitorInterval)
+	}
+	// Uma noite suspenso, com o handshake de antes de dormir ainda no driver.
+	if age := passa(100, 8*time.Hour); routeDecision(true, age) != keepRoutes {
+		t.Errorf("voltando da suspensão, as rotas sairiam: %v", age)
+	}
+	// O relógio do Windows acertado para trás.
+	if age := passa(100, -time.Hour); routeDecision(true, age) != keepRoutes {
+		t.Errorf("com o relógio atrasado, as rotas sairiam: %v", age)
+	}
+	if age := passa(200, monitorInterval); age != 0 {
+		t.Errorf("handshake novo: %v", age)
+	}
+	// Servidor fora do ar de verdade continua tirando as rotas no prazo.
+	var age time.Duration
+	for elapsed := time.Duration(0); elapsed < handshakeStale; elapsed += monitorInterval {
+		age = passa(200, monitorInterval)
+	}
+	if routeDecision(true, age) != dropRoutes {
+		t.Errorf("servidor mudo por %v e as rotas ficaram", age)
+	}
+}

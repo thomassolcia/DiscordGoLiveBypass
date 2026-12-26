@@ -20,8 +20,7 @@ import (
 const (
 	adapterName = "DiscordGoLiveBypass"
 
-	monitorInterval = 2 * time.Second
-	retryInterval   = 15 * time.Second
+	retryInterval = 15 * time.Second
 )
 
 type EngineStatus struct {
@@ -29,6 +28,8 @@ type EngineStatus struct {
 	Error     string
 	Endpoint  string
 	Routes    int
+	Mode      string        // o que está valendo, que pode não ser o pedido
+	Outside   []string      // Discords abertos que continuam fora do túnel
 	Streams   int           // transmissões abertas com o servidor no túnel
 	Handshake time.Duration // negativo enquanto nunca houve handshake
 	Rx, Tx    uint64
@@ -185,6 +186,10 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 		return exclude(routes, endpoints), streams
 	}
 	applyDefaults(cfg)
+	var addresses []netip.Addr
+	for _, prefix := range cfg.Interface.Addresses {
+		addresses = append(addresses, prefix.Addr())
+	}
 
 	adapter, err := createAdapter()
 	if err != nil {
@@ -257,6 +262,7 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	dnsTimer := time.NewTimer(nextDNSLookup(resolved, attempts))
 	defer dnsTimer.Stop()
 
+	var handshakes handshakeClock
 	started := time.Now()
 	ticker := time.NewTicker(monitorInterval)
 	defer ticker.Stop()
@@ -300,7 +306,8 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			}
 		}
 
-		age, rx, tx := peerStats(adapter)
+		handshake, rx, tx := peerStats(adapter)
+		age := handshakes.observe(handshake, time.Now())
 		switch routeDecision(network.isRouted(), age) {
 		case addRoutes:
 			if err := network.setRouted(true); err != nil {
@@ -314,9 +321,14 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			log.Printf("servidor sem resposta há %s, Discord saindo direto até ele voltar", age.Round(time.Second))
 		}
 
+		var outside []string
+		if network.isRouted() {
+			outside = discordOutside(tcpConnections(), discordProcesses(), staticFor(modeStream), addresses)
+		}
 		state := sessionState(network.isRouted(), age, time.Since(started))
 		e.update(func(s *EngineStatus) {
 			s.State, s.Handshake, s.Rx, s.Tx = state, age, rx, tx
+			s.Mode, s.Outside = mode, outside
 			s.Error = ""
 			if state == stateNoServer {
 				s.Error = noServerMessage(text, time.Now())
@@ -376,19 +388,13 @@ func endpointAddrs(cfg *conf.Config) []netip.Addr {
 	return addrs
 }
 
-func peerStats(adapter *driver.Adapter) (age time.Duration, rx, tx uint64) {
+func peerStats(adapter *driver.Adapter) (handshake, rx, tx uint64) {
 	iface, err := adapter.Configuration()
 	if err != nil || iface.PeerCount == 0 {
-		return -1, 0, 0
+		return 0, 0, 0
 	}
 	peer := iface.FirstPeer()
-	if peer.LastHandshake == 0 {
-		return -1, peer.RxBytes, peer.TxBytes
-	}
-	// FILETIME: intervalos de 100 ns desde 1601.
-	const unixEpoch = 116444736000000000
-	at := time.Unix(0, int64(peer.LastHandshake-unixEpoch)*100)
-	return time.Since(at), peer.RxBytes, peer.TxBytes
+	return peer.LastHandshake, peer.RxBytes, peer.TxBytes
 }
 
 // Endereços e rotas do adaptador. O Windows pode descartar a configuração quando a

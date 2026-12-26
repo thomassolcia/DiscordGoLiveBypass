@@ -167,6 +167,12 @@ func (s *tunnelService) status() ServiceStatus {
 		Rx:        engine.Rx,
 		Tx:        engine.Tx,
 	}
+	if engine.Mode != status.Mode {
+		status.EffectiveMode = engine.Mode
+	}
+	if engine.State == stateOn {
+		status.Outside = engine.Outside
+	}
 	if engine.Handshake >= 0 {
 		status.Handshake = int64(engine.Handshake.Seconds())
 	}
