@@ -47,6 +47,7 @@ type App struct {
 	last     AppState
 	hidden   bool
 	quitting bool
+	stopping bool
 
 	// Aberta pelo Iniciar do Windows, a janela nasce escondida, só com o ícone na bandeja.
 	startHidden bool
@@ -133,6 +134,25 @@ func loadPrefs() Prefs {
 	return prefs
 }
 
+// changePrefs lê, muda e grava de uma vez. A página, o menu da bandeja e o início com o
+// Windows mexem nas mesmas preferências, e gravar uma cópia lida antes desfaria a mudança de
+// outro.
+func changePrefs(change func(*Prefs)) (Prefs, error) {
+	prefsMu.Lock()
+	defer prefsMu.Unlock()
+	prefs := loadPrefs()
+	change(&prefs)
+	err := savePrefs(prefs)
+	return loadPrefs(), err
+}
+
+var prefsMu sync.Mutex
+
+// adopt traz só o que a página deixa escolher. O resto é marca interna do programa.
+func (p *Prefs) adopt(chosen Prefs) {
+	p.Theme, p.OpenDiscord, p.CloseAction = chosen.Theme, chosen.OpenDiscord, chosen.CloseAction
+}
+
 func savePrefs(prefs Prefs) error {
 	path := prefsPath()
 	if path == "" {
@@ -145,7 +165,7 @@ func savePrefs(prefs Prefs) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0o600)
+	return writeAtomic(path, raw)
 }
 
 // O tema "sistema" segue a escolha do Windows para os aplicativos, a mesma que o
@@ -225,14 +245,12 @@ func (a *App) startedFromWindows() {
 		a.MostrarJanela()
 		return
 	}
-	prefs := loadPrefs()
-	if prefs.TrayNoticeShown {
+	if loadPrefs().TrayNoticeShown {
 		return
 	}
 	if a.tray.Balloon("O DiscordGoLiveBypass está na bandeja",
 		"Ele abre com o Windows e mantém o túnel do Go Live ligado. Clique no ícone para ver o painel ou mudar isso nas configurações.") {
-		prefs.TrayNoticeShown = true
-		savePrefs(prefs)
+		changePrefs(func(p *Prefs) { p.TrayNoticeShown = true })
 	}
 }
 
@@ -305,31 +323,57 @@ func (a *App) beforeClose(ctx context.Context) bool {
 			return true
 		}
 	case closeStop:
-		a.Desligar()
-		return false
+		// A janela fecha quando o túnel terminar de desligar. Esperar aqui a deixaria travada,
+		// e fechar sem esperar esconderia uma falha: o túnel continuaria ligado sem ninguém ver.
+		go a.stopThenQuit(ctx)
+		return true
 	}
 	runtime.EventsEmit(ctx, "pedido-fechar", tray != nil)
 	return true
+}
+
+func (a *App) stopThenQuit(ctx context.Context) {
+	a.mu.Lock()
+	busy := a.stopping
+	a.stopping = true
+	a.mu.Unlock()
+	if busy {
+		return
+	}
+	runtime.EventsEmit(ctx, "desligando")
+	err := a.PararEFechar(false)
+	a.mu.Lock()
+	a.stopping = false
+	a.mu.Unlock()
+	if err != nil {
+		a.MostrarJanela()
+		runtime.EventsEmit(ctx, "falha-ao-desligar", err.Error())
+	}
+}
+
+// stopTunnel desliga o túnel. Sem serviço no ar não há túnel para desligar.
+func stopTunnel(call func(ipcRequest, time.Duration) (ipcResponse, error)) error {
+	_, err := call(ipcRequest{Cmd: cmdDisable}, 30*time.Second)
+	if errors.Is(err, errServiceAbsent) {
+		return nil
+	}
+	return err
 }
 
 // Respostas da pergunta do X. Com "lembrar", a escolha vira o padrão e a pergunta some;
 // ela pode ser trocada de novo nas preferências.
 func (a *App) FecharParaBandeja(lembrar bool) {
 	if lembrar {
-		prefs := loadPrefs()
-		prefs.CloseAction = closeTray
-		savePrefs(prefs)
+		changePrefs(func(p *Prefs) { p.CloseAction = closeTray })
 	}
 	a.hideToTray()
 }
 
 func (a *App) PararEFechar(lembrar bool) error {
 	if lembrar {
-		prefs := loadPrefs()
-		prefs.CloseAction = closeStop
-		savePrefs(prefs)
+		changePrefs(func(p *Prefs) { p.CloseAction = closeStop })
 	}
-	if _, err := callService(ipcRequest{Cmd: cmdDisable}, 30*time.Second); err != nil {
+	if err := stopTunnel(callService); err != nil {
 		return err
 	}
 	a.quit()
@@ -518,13 +562,12 @@ func (a *App) Estado() AppState {
 
 func (a *App) Preferencias() Prefs { return loadPrefs() }
 
-func (a *App) SalvarPreferencias(prefs Prefs) (Prefs, error) {
-	if err := savePrefs(prefs); err != nil {
-		return loadPrefs(), err
+func (a *App) SalvarPreferencias(novas Prefs) (Prefs, error) {
+	prefs, err := changePrefs(func(p *Prefs) { p.adopt(novas) })
+	if err == nil {
+		a.applyTheme(prefs.Theme)
 	}
-	prefs = loadPrefs()
-	a.applyTheme(prefs.Theme)
-	return prefs, nil
+	return prefs, err
 }
 
 func (a *App) LerArquivo(path string) ConfInfo {
