@@ -5,11 +5,13 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func writeConf(t *testing.T, text string) string {
@@ -108,4 +110,23 @@ func TestArquivoDoProtonPassaNaValidacao(t *testing.T) {
 	if summary := summarize(cfg, text); summary.Server != "US-FREE#57" || summary.Endpoint != "203.0.113.57:51820" {
 		t.Errorf("summarize = %+v", summary)
 	}
+}
+
+func TestReadConfFileAceitaUTF16(t *testing.T) {
+	little, big := []byte{0xff, 0xfe}, []byte{0xfe, 0xff}
+	for _, unit := range utf16.Encode([]rune(sampleConf)) {
+		little = binary.LittleEndian.AppendUint16(little, unit)
+		big = binary.BigEndian.AppendUint16(big, unit)
+	}
+	for name, raw := range map[string][]byte{
+		"UTF-8": []byte(sampleConf), "UTF-8 com marca": []byte("\ufeff" + sampleConf), "UTF-16": little, "UTF-16 invertido": big,
+	} {
+		path := filepath.Join(t.TempDir(), "vpn.conf")
+		os.WriteFile(path, raw, 0o600)
+		if text, err := readConfFile(path); err != nil || text != sampleConf {
+			t.Errorf("%s: %q, %v", name, text, err)
+		}
+	}
+	// Arquivo cortado no meio de um caractere não derruba nada.
+	decodeText([]byte{0xff, 0xfe, 0x41})
 }
