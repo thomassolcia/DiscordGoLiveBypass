@@ -63,6 +63,10 @@ const (
 
 var (
 	errProtonTwoFactor = errors.New("a conta tem verificação em duas etapas: digite o código do aplicativo autenticador")
+	errProtonWrongPass = errors.New("e-mail ou senha do Proton incorretos")
+	// O Proton não diz qual dos dois errou, e o código é o que mais erra: ele muda a cada
+	// trinta segundos.
+	errProtonWrongCode = errors.New("o Proton não aceitou a senha ou o código de verificação. O código muda a cada 30 segundos: confira no aplicativo autenticador e tente de novo")
 	errProtonNoServer  = errors.New("o Proton não devolveu nenhum servidor gratuito fora do Brasil disponível agora")
 )
 
@@ -227,7 +231,7 @@ func protonError(status protonResponse) error {
 	case protonCodeVerifyFailed:
 		return errors.New("o Proton não aceitou a verificação: ela não foi concluída ou venceu. Tente entrar de novo")
 	case protonCodeWrongPass:
-		return errors.New("e-mail ou senha do Proton incorretos")
+		return errProtonWrongPass
 	case protonCodeTwoPassword:
 		return errors.New("a conta usa o modo antigo de duas senhas, que este programa não aceita. Em account.proton.me, vá em Configurações, Conta e senha, e mude para o modo de uma senha")
 	case protonCodeBadVersion, protonCodeOldVersion, protonCodeOldVersion2:
@@ -312,6 +316,9 @@ func (c *protonClient) login(ctx context.Context, username, password, twoFactor 
 		Scopes      []string `json:"Scopes"`
 	}
 	if err := c.call(ctx, http.MethodPost, "/auth", request, answer.headers(), &session); err != nil {
+		if _, sent := request["TwoFactorCode"]; sent && errors.Is(err, errProtonWrongPass) {
+			return errProtonWrongCode
+		}
 		return err
 	}
 	// Se a prova do servidor não bater, quem respondeu não é o Proton.
@@ -323,25 +330,33 @@ func (c *protonClient) login(ctx context.Context, username, password, twoFactor 
 	// Algumas contas só ganham acesso à VPN depois do código de duas etapas, mesmo quando
 	// o /auth/info não avisou. O mesmo código serve aqui.
 	if !contains(session.Scopes, "vpn") && contains(session.Scopes, "twofactor") {
-		if twoFactor == "" {
+		if err := c.secondFactor(ctx, twoFactor); err != nil {
 			c.logout(ctx)
-			return errProtonTwoFactor
-		}
-		code, err := normalizeTwoFactor(twoFactor)
-		if err != nil {
 			return err
-		}
-		var upgraded struct {
-			Scopes []string `json:"Scopes"`
-		}
-		if err := c.call(ctx, http.MethodPost, "/auth/2fa", map[string]any{"TwoFactorCode": code}, nil, &upgraded); err != nil {
-			return err
-		}
-		if !contains(upgraded.Scopes, "vpn") {
-			return errors.New("o Proton não liberou o acesso à VPN para esta sessão")
 		}
 	}
 	return nil
+}
+
+func (c *protonClient) secondFactor(ctx context.Context, twoFactor string) error {
+	if twoFactor == "" {
+		return errProtonTwoFactor
+	}
+	code, err := normalizeTwoFactor(twoFactor)
+	if err != nil {
+		return err
+	}
+	var upgraded struct {
+		Scopes []string `json:"Scopes"`
+	}
+	err = c.call(ctx, http.MethodPost, "/auth/2fa", map[string]any{"TwoFactorCode": code}, nil, &upgraded)
+	if errors.Is(err, errProtonWrongPass) {
+		return errProtonWrongCode
+	}
+	if err == nil && !contains(upgraded.Scopes, "vpn") {
+		return errors.New("o Proton não liberou o acesso à VPN para esta sessão")
+	}
+	return err
 }
 
 // release confere se a sessão está livre para usar. Em conta sem duas etapas o Proton aceita
