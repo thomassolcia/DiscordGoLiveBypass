@@ -108,15 +108,21 @@ func TestDiscordLogPathsNaPastaDoUsuario(t *testing.T) {
 		t.Skip("sem pasta do usuario neste ambiente")
 	}
 	paths := discordLogPaths(currentUserSID())
-	if len(paths) != len(channelOrder) {
-		t.Fatalf("discordLogPaths = %q, queria um por canal", paths)
+	if len(paths) != 2*len(channelOrder) {
+		t.Fatalf("discordLogPaths = %q, queria o do cliente antigo e o do Phoenix de cada canal", paths)
 	}
 	quer := filepath.Join(home, "AppData", "Roaming", "discord", "logs", "renderer_js.log")
 	if !strings.EqualFold(paths[0], quer) {
 		t.Errorf("caminho do Discord = %s, queria %s", paths[0], quer)
 	}
-	if !strings.HasSuffix(paths[2], filepath.Join("discordcanary", "logs", "renderer_js.log")) {
-		t.Errorf("caminho do Canary = %s", paths[2])
+	if quer := filepath.Join(home, "AppData", "Local", "Discord", "phoenix", "logs", "libdiscord.log"); !strings.EqualFold(paths[1], quer) {
+		t.Errorf("caminho do Phoenix = %s, queria %s", paths[1], quer)
+	}
+	if !strings.HasSuffix(paths[4], filepath.Join("discordcanary", "logs", "renderer_js.log")) {
+		t.Errorf("caminho do Canary = %s", paths[4])
+	}
+	if !strings.HasSuffix(paths[5], filepath.Join("DiscordCanary", "phoenix", "logs", "libdiscord.log")) {
+		t.Errorf("caminho do Phoenix do Canary = %s", paths[5])
 	}
 	if discordLogPaths("") != nil {
 		t.Error("servico sem dono devolveu caminhos")

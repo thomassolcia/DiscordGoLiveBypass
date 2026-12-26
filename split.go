@@ -103,6 +103,7 @@ type splitter struct {
 	lastVoice string
 	streams   map[string]netip.Addr // conexão de transmissão -> servidor de mídia
 	voice     map[string]netip.Addr // conexão de voz -> servidor de mídia
+	phoenix   phoenixCall
 }
 
 func newSplitter() *splitter {
@@ -156,20 +157,27 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 		} else {
 			delete(s.voice, ev.ID)
 		}
+	default:
+		s.handlePhoenix(ev, now)
 	}
 	return s.routesKey() != before
 }
 
 // expire encerra a espera de uma transmissão que não abriu e diz se isso mudou as rotas.
 func (s *splitter) expire(now time.Time) bool {
-	if s.pending.IsZero() || now.Sub(s.pending) < streamPendingTimeout {
-		return false
+	before := s.routesKey()
+	if !s.pending.IsZero() && now.Sub(s.pending) >= streamPendingTimeout {
+		s.pending, s.pendingID = time.Time{}, ""
 	}
-	s.pending, s.pendingID = time.Time{}, ""
-	return true
+	if since := s.phoenix.streamPending; !since.IsZero() && now.Sub(since) >= streamPendingTimeout {
+		s.phoenix.streamPending = time.Time{}
+	}
+	return s.routesKey() != before
 }
 
-func (s *splitter) waiting() bool { return !s.pending.IsZero() }
+func (s *splitter) waiting() bool {
+	return !s.pending.IsZero() || !s.phoenix.streamPending.IsZero()
+}
 
 // streamAddrs são os servidores das transmissões abertas, sem repetição e em ordem.
 func (s *splitter) streamAddrs() []netip.Addr {
@@ -187,18 +195,15 @@ func (s *splitter) streamAddrs() []netip.Addr {
 
 // routes é o que precisa estar no túnel agora. Enquanto uma transmissão espera o socket,
 // entram as faixas de mídia inteiras, menos os servidores de voz em uso: a voz não muda de
-// caminho no meio da chamada só porque alguém abriu um Go Live.
+// caminho no meio da chamada só porque alguém abriu um Go Live. No Phoenix elas ficam durante
+// a chamada toda, pelo motivo que está em phoenix.go.
 func (s *splitter) routes() []netip.Prefix {
 	set := map[netip.Prefix]bool{}
 	for _, addr := range s.streamAddrs() {
 		set[hostRoute(addr)] = true
 	}
-	if s.waiting() {
-		var voice []netip.Addr
-		for _, addr := range s.voice {
-			voice = append(voice, addr)
-		}
-		for _, prefix := range exclude(mediaPrefixes, voice) {
+	if s.waiting() || s.phoenixMedia() {
+		for _, prefix := range exclude(mediaPrefixes, s.voiceAddrs()) {
 			set[prefix] = true
 		}
 	}

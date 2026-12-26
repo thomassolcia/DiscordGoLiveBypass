@@ -151,6 +151,14 @@ func (t *logTail) poll(now time.Time, line func(string)) {
 	}
 }
 
+func (t *logTail) exists() bool {
+	if t.file != nil {
+		return true
+	}
+	_, err := os.Stat(t.path)
+	return err == nil
+}
+
 func (t *logTail) close() {
 	if t.file != nil {
 		t.file.Close()
@@ -177,8 +185,9 @@ func profileDir(sid string) (string, error) {
 	return registry.ExpandString(path)
 }
 
-// discordLogPaths são os renderer_js.log de cada canal do Discord do dono do serviço. Os
-// que não existem ficam na lista mesmo: o Discord pode ser instalado depois.
+// discordLogPaths são os registros de cada canal do Discord do dono do serviço, o do cliente
+// antigo e o do Phoenix. Os que não existem ficam na lista mesmo: o Discord pode ser instalado
+// ou trocar de cliente depois.
 func discordLogPaths(sid string) []string {
 	profile, err := profileDir(sid)
 	if err != nil {
@@ -186,8 +195,10 @@ func discordLogPaths(sid string) []string {
 	}
 	var paths []string
 	for _, key := range channelOrder {
-		folder := strings.ToLower(channels[key].Folder)
-		paths = append(paths, filepath.Join(profile, "AppData", "Roaming", folder, "logs", "renderer_js.log"))
+		folder := channels[key].Folder
+		paths = append(paths,
+			filepath.Join(profile, "AppData", "Roaming", strings.ToLower(folder), "logs", "renderer_js.log"),
+			filepath.Join(profile, "AppData", "Local", folder, "phoenix", "logs", "libdiscord.log"))
 	}
 	return paths
 }

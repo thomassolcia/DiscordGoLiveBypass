@@ -22,6 +22,16 @@ const maxLogLine = 64 * 1024
 type lineSource interface {
 	poll(now time.Time, line func(string))
 	close()
+	exists() bool
+}
+
+// parseLogLine entende os dois registros, o do cliente antigo e o do Phoenix. O do Phoenix é
+// sempre um objeto JSON, e o antigo começa com a data entre colchetes.
+func parseLogLine(line string) (rtcEvent, bool) {
+	if strings.HasPrefix(line, "{") {
+		return parsePhoenixLine(line)
+	}
+	return parseRTCLine(line)
 }
 
 // lineBuffer junta os pedaços lidos do arquivo em linhas inteiras.
@@ -61,8 +71,17 @@ func newMediaWatch(sources []lineSource) *mediaWatch {
 	return &mediaWatch{split: newSplitter(), sources: sources, changed: make(chan struct{}, 1)}
 }
 
-// Sem log nenhum para ler, não há como saber quando uma transmissão abre.
-func (w *mediaWatch) available() bool { return len(w.sources) > 0 }
+// Sem log nenhum para ler, não há como saber quando uma transmissão abre. Conta o arquivo
+// existir, e não só o caminho dele ser conhecido: com o Discord instalado em outro lugar ou
+// só no navegador, a lista de caminhos está cheia e nenhum deles existe.
+func (w *mediaWatch) available() bool {
+	for _, source := range w.sources {
+		if source.exists() {
+			return true
+		}
+	}
+	return false
+}
 
 func (w *mediaWatch) state() (routes []netip.Prefix, streams int) {
 	w.mu.Lock()
@@ -92,7 +111,7 @@ func (w *mediaWatch) step(now time.Time) {
 	changed := false
 	for _, source := range w.sources {
 		source.poll(now, func(line string) {
-			if ev, ok := parseRTCLine(line); ok && w.handle(ev, now) {
+			if ev, ok := parseLogLine(line); ok && w.handle(ev, now) {
 				changed = true
 			}
 		})
@@ -116,8 +135,16 @@ func (w *mediaWatch) step(now time.Time) {
 func (w *mediaWatch) handle(ev rtcEvent, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	waiting := w.split.waiting()
+	waiting, media, open := w.split.waiting(), w.split.phoenixMedia(), len(w.split.streamAddrs())
 	changed := w.split.handle(ev, now)
+	switch {
+	case !media && w.split.phoenixMedia():
+		log.Printf("chamada no Discord Phoenix, servidores de mídia no túnel, menos o da voz")
+	case media && !w.split.phoenixMedia():
+		log.Printf("servidores de mídia fora do túnel até a voz conectar ou a próxima chamada")
+	case ev.Kind == phxMedia && len(w.split.streamAddrs()) > open:
+		log.Printf("transmissão aberta no servidor %s, pelo túnel", ev.Addr)
+	}
 	if !ev.Stream || !changed {
 		return changed
 	}
