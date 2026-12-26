@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -363,8 +364,7 @@ func replaceFile(src, dest string) error {
 	if err != nil {
 		return err
 	}
-	old := dest + ".antigo"
-	os.Remove(old)
+	old := freeOldPath(dest)
 	if _, err := os.Stat(dest); err == nil {
 		if err := os.Rename(dest, old); err != nil {
 			return err
@@ -378,6 +378,25 @@ func replaceFile(src, dest string) error {
 		deleteOnReboot(old)
 	}
 	return nil
+}
+
+// freeOldPath apaga os executáveis de atualizações passadas e devolve um nome livre para o de
+// agora. A janela pode estar na bandeja desde a atualização anterior, rodando do arquivo que já
+// tinha sido renomeado, e esse o Windows não deixa apagar nem substituir.
+func freeOldPath(dest string) string {
+	first := dest + ".antigo"
+	leftovers, _ := filepath.Glob(first + "*")
+	for _, path := range leftovers {
+		os.Remove(path)
+	}
+	free := first
+	for i := 2; i < 100; i++ {
+		if _, err := os.Lstat(free); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		free = first + strconv.Itoa(i)
+	}
+	return free
 }
 
 func deleteOnReboot(path string) {

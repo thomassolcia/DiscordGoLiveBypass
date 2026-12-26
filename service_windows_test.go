@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -208,5 +209,73 @@ func TestStatusTrazAValidade(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, serviceConfName), []byte(sampleConf), 0o600)
 	if got := s.handle(ipcRequest{Cmd: cmdStatus}).Status.Expires; got != "" {
 		t.Errorf("arquivo sem validade = %q", got)
+	}
+}
+
+// Não é um teste: é o programa que fica aberto no TestAtualizarComAJanelaDaAtualizacaoAnterior.
+func TestProgramaAberto(t *testing.T) {
+	if os.Getenv("DGLB_PROGRAMA_ABERTO") != "1" {
+		t.Skip("só roda como o programa aberto de outro teste")
+	}
+	os.Stdin.Read(make([]byte, 1))
+}
+
+// A janela que ficou na bandeja desde a última atualização roda do arquivo renomeado, que o
+// Windows não deixa apagar nem substituir. A atualização seguinte falhava com acesso negado.
+func TestAtualizarComAJanelaDaAtualizacaoAnterior(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "programa.exe")
+	raw, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, raw, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	janela := exec.Command(dest, "-test.run=^TestProgramaAberto$")
+	janela.Env = append(os.Environ(), "DGLB_PROGRAMA_ABERTO=1")
+	fechar, err := janela.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := janela.Start(); err != nil {
+		t.Fatal(err)
+	}
+	fechada := false
+	fecha := func() {
+		if !fechada {
+			fechada = true
+			fechar.Close()
+			janela.Wait()
+		}
+	}
+	defer fecha()
+
+	atualizar := func(versao string) {
+		t.Helper()
+		src := filepath.Join(t.TempDir(), "novo.exe")
+		if err := os.WriteFile(src, []byte(versao), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceFile(src, dest); err != nil {
+			t.Fatalf("atualizando para a %s: %v", versao, err)
+		}
+		if got, _ := os.ReadFile(dest); string(got) != versao {
+			t.Fatalf("depois de atualizar para a %s ficou %d bytes de outra coisa", versao, len(got))
+		}
+	}
+	sobras := func() int {
+		list, _ := filepath.Glob(dest + ".antigo*")
+		return len(list)
+	}
+	atualizar("2")
+	atualizar("3")
+	if n := sobras(); n != 1 {
+		t.Errorf("com a janela aberta devia sobrar só o arquivo dela, sobraram %d", n)
+	}
+	fecha()
+	atualizar("4")
+	if n := sobras(); n != 0 {
+		t.Errorf("com a janela fechada sobraram %d arquivos antigos", n)
 	}
 }
