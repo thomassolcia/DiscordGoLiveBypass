@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/netip"
+	"slices"
 	"testing"
+	"time"
 )
 
 // Endereços reais do Discord em outubro de 2026, um de cada tipo de serviço.
@@ -289,5 +293,83 @@ func TestDiffRoutesSoMexeNoQueMudou(t *testing.T) {
 	por, tirar = diffRoutes(aplicadas, map[netip.Prefix]bool{})
 	if len(por) != 0 || len(tirar) != 3 {
 		t.Errorf("desligando: por = %v, tirar = %v", por, tirar)
+	}
+}
+
+// Um nome que não responde gastava sozinho o prazo de todos, e o Discord ficava sem nenhum
+// endereço conhecido.
+func TestResolverNaoEsperaPeloNomeTravado(t *testing.T) {
+	bom := netip.MustParseAddr("162.159.128.233")
+	inicio := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	achados := resolveDiscordHosts(ctx, func(ctx context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case discordHosts[0]:
+			<-ctx.Done()
+			return nil, ctx.Err()
+		case discordHosts[1]:
+			return nil, errors.New("SERVFAIL")
+		}
+		return []netip.Addr{bom}, nil
+	})
+	if demorou := time.Since(inicio); demorou > 2*time.Second {
+		t.Errorf("levou %s", demorou)
+	}
+	if len(achados) != len(discordHosts)-2 {
+		t.Errorf("achou %d nomes, queria %d", len(achados), len(discordHosts)-2)
+	}
+	if achados.complete() {
+		t.Error("com dois nomes sem resposta, complete devia ser falso")
+	}
+}
+
+// Desligar o túnel com o DNS travado não pode esperar o prazo da pergunta.
+func TestResolverParaQuandoOTunelDesliga(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	inicio := time.Now()
+	resolveDiscordHosts(ctx, func(context.Context, string) ([]netip.Addr, error) {
+		time.Sleep(3 * time.Second)
+		return nil, errors.New("tarde")
+	})
+	if demorou := time.Since(inicio); demorou > time.Second {
+		t.Errorf("levou %s com o túnel desligado", demorou)
+	}
+}
+
+func TestMergeSoAcrescentaEnderecos(t *testing.T) {
+	a, b := netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("203.0.113.2")
+	antes := resolvedHosts{"discord.com": {a}}
+
+	junto, mudou := antes.merge(resolvedHosts{"discord.com": {b}, "discord.gg": {netip.MustParseAddr("::ffff:203.0.113.1")}})
+	if !mudou || !slices.Equal(junto["discord.com"], []netip.Addr{a, b}) || !slices.Equal(junto["discord.gg"], []netip.Addr{a}) {
+		t.Errorf("merge = %v, %v", junto, mudou)
+	}
+	if len(antes["discord.com"]) != 1 {
+		t.Errorf("merge mexeu no original: %v", antes)
+	}
+	// A mesma resposta em outra ordem, ou nenhuma, não é mudança.
+	if _, mudou := junto.merge(resolvedHosts{"discord.com": {b, a}}); mudou {
+		t.Error("resposta repetida contou como mudança")
+	}
+	if igual, mudou := junto.merge(resolvedHosts{}); mudou || len(igual["discord.com"]) != 2 {
+		t.Errorf("DNS fora do ar mudou o que se sabia: %v", igual)
+	}
+}
+
+func TestNextDNSLookup(t *testing.T) {
+	completo := resolvedHosts{}
+	for _, host := range discordHosts {
+		completo[host] = []netip.Addr{netip.MustParseAddr("162.159.128.233")}
+	}
+	if got := nextDNSLookup(completo, 1); got != dnsRefresh {
+		t.Errorf("com tudo respondido, espera %s", got)
+	}
+	if got := nextDNSLookup(resolvedHosts{}, 1); got != dnsRetry {
+		t.Errorf("sem resposta, espera %s", got)
+	}
+	if got := nextDNSLookup(resolvedHosts{}, dnsRetryLimit); got != dnsRefresh {
+		t.Errorf("depois de insistir, espera %s", got)
 	}
 }

@@ -151,10 +151,8 @@ func (t *logTail) poll(now time.Time, line func(string)) {
 	}
 }
 
+// exists é chamado pelo motor, em outra goroutine, e por isso só olha o caminho, que não muda.
 func (t *logTail) exists() bool {
-	if t.file != nil {
-		return true
-	}
 	_, err := os.Stat(t.path)
 	return err == nil
 }

@@ -13,7 +13,11 @@ import (
 )
 
 const (
-	defaultMTU = 1420
+	// O padrão do WireGuard é 1420, que só cabe numa conexão de 1500 inteira. Em fibra com
+	// PPPoE, 4G e atrás de alguns roteadores sobra menos, os pacotes cheios somem no caminho
+	// e o Discord conecta mas não carrega mensagem nem imagem (issue 14). 1280 é o mínimo que
+	// o IPv6 exige de qualquer rede, então passa em todas.
+	defaultMTU = 1280
 	// Sem keepalive, o mapeamento do roteador de casa expira num silêncio mais longo e o
 	// servidor perde o caminho de volta. Arquivo que já traz um valor fica com o dele.
 	defaultKeepalive = 25
@@ -61,6 +65,17 @@ func parseConf(text, name string) (*conf.Config, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func applyDefaults(cfg *conf.Config) {
+	if cfg.Interface.MTU == 0 {
+		cfg.Interface.MTU = defaultMTU
+	}
+	for i := range cfg.Peers {
+		if cfg.Peers[i].PersistentKeepalive == 0 {
+			cfg.Peers[i].PersistentKeepalive = defaultKeepalive
+		}
+	}
 }
 
 func readConfFile(path string) (string, error) {

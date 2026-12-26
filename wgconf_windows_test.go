@@ -74,6 +74,27 @@ func TestValidateConfRecusa(t *testing.T) {
 	}
 }
 
+func TestMTUPadraoPassaEmConexaoPPPoE(t *testing.T) {
+	cfg, err := parseConf(sampleConf, "teste")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyDefaults(cfg)
+	if cfg.Interface.MTU != 1280 || cfg.Peers[0].PersistentKeepalive != defaultKeepalive {
+		t.Errorf("mtu %d, keepalive %d", cfg.Interface.MTU, cfg.Peers[0].PersistentKeepalive)
+	}
+
+	// Quem escreveu os valores no arquivo sabe o que quer.
+	texto := strings.Replace(sampleConf, "[Peer]\n", "MTU = 1412\n\n[Peer]\nPersistentKeepalive = 15\n", 1)
+	if cfg, err = parseConf(texto, "teste"); err != nil {
+		t.Fatal(err)
+	}
+	applyDefaults(cfg)
+	if cfg.Interface.MTU != 1412 || cfg.Peers[0].PersistentKeepalive != 15 {
+		t.Errorf("valores do arquivo trocados: mtu %d, keepalive %d", cfg.Interface.MTU, cfg.Peers[0].PersistentKeepalive)
+	}
+}
+
 // O arquivo montado a partir da conta do Proton precisa passar na mesma validação que o
 // serviço aplica a qualquer .conf, senão o login daria certo e o Ativar falharia.
 func TestArquivoDoProtonPassaNaValidacao(t *testing.T) {
