@@ -375,10 +375,19 @@ var wshShellClass = ole.NewGUID("{72C24DD5-D70A-438B-8A42-98424B88AFB8}")
 func createShortcut(link, target string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
+	// O Wails já liga o COM na thread principal, que é onde a instalação roda, e ligar de novo
+	// devolve um aviso que a biblioteca trata como erro. Sem separar os dois, o atalho nunca
+	// seria criado.
+	const alreadyOn, otherModel = 1, 0x80010106
+	var status *ole.OleError
+	err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
+	switch {
+	case err == nil, errors.As(err, &status) && status.Code() == alreadyOn:
+		defer ole.CoUninitialize()
+	case errors.As(err, &status) && status.Code() == otherModel:
+	default:
 		return err
 	}
-	defer ole.CoUninitialize()
 
 	unknown, err := ole.CreateInstance(wshShellClass, ole.IID_IDispatch)
 	if err != nil {

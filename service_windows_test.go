@@ -6,9 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/go-ole/go-ole"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -156,6 +158,12 @@ func TestServiceSDDLDeixaODonoSoIniciar(t *testing.T) {
 }
 
 func TestCreateShortcut(t *testing.T) {
+	// A instalação roda na thread principal, onde o Wails já ligou o COM antes do main.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err == nil {
+		defer ole.CoUninitialize()
+	}
 	dir := t.TempDir()
 	alvo := filepath.Join(dir, "DiscordGoLiveBypass.exe")
 	if err := os.WriteFile(alvo, nil, 0o644); err != nil {
