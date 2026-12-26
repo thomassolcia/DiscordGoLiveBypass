@@ -53,6 +53,12 @@ if ($servico.Status -eq 'Running') {
         # Servico de antes da 2.2 nao informa o modo e sempre leva o Discord inteiro.
         if ($st.mode -eq 'transmissao') { $modo = 'transmissao' }
         Linha 'modo' $(if ($modo -eq 'transmissao') { 'so o Go Live' } else { 'o Discord inteiro' })
+        # Sem registro do Discord para ler, o servico leva tudo pela VPN mesmo com o outro modo.
+        if ($st.effective_mode -and $st.effective_mode -ne $st.mode) {
+            $modo = $st.effective_mode
+            Linha '' 'sem registro do Discord para ler, tudo vai pela VPN' 'Yellow'
+        }
+        foreach ($fora in $st.discord_outside) { Linha 'fora do tunel' "$fora, falta reiniciar" 'Yellow' }
         Linha 'rotas no tunel' $st.routes
         if ($modo -eq 'transmissao') { Linha 'transmissoes no tunel' $st.streams }
     } catch {
