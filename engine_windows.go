@@ -304,6 +304,12 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 
 		handshake, rx, tx := peerStats(adapter)
 		age := handshakes.observe(handshake, time.Now())
+		if handshakes.back {
+			log.Printf("o servidor voltou a responder, conferindo as rotas")
+			if err := network.reapply(); err != nil {
+				log.Printf("repondo as rotas: %v", err)
+			}
+		}
 		switch routeDecision(network.isRouted(), age) {
 		case addRoutes:
 			if err := network.setRouted(true); err != nil {
@@ -493,6 +499,18 @@ func (n *tunnelNetwork) setRouted(on bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.routed = on
+	return n.syncLocked()
+}
+
+// reapply põe de novo as rotas que o Windows pode ter descartado sem avisar. As que continuam lá
+// ficam como estão, para o Discord não ter um instante em que reconectar por fora.
+func (n *tunnelNetwork) reapply() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.routed {
+		return nil
+	}
+	clear(n.applied)
 	return n.syncLocked()
 }
 

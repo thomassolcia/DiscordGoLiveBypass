@@ -33,22 +33,28 @@ const (
 // três minutos parecia servidor fora do ar: as rotas saíam, o Discord reconectava direto e
 // ficava fora do túnel mesmo depois de elas voltarem. Acertar o relógio tinha o mesmo efeito.
 type handshakeClock struct {
-	last uint64
-	seen time.Time
-	age  time.Duration
+	last  uint64
+	seen  time.Time
+	age   time.Duration
+	blank bool // a última leitura veio sem handshake
+	back  bool // o handshake reapareceu nesta leitura, depois de sumir
 }
 
-// observe recebe o carimbo do último handshake, zero enquanto não houve nenhum.
+// observe recebe o carimbo do último handshake, zero quando o driver não tem nenhum. No começo
+// isso é um servidor que ainda não respondeu. Depois do primeiro, é o driver recomeçando do
+// zero, na volta de uma suspensão, e o prazo de sempre continua contando.
 func (c *handshakeClock) observe(handshake uint64, now time.Time) time.Duration {
+	c.back = c.blank && handshake != 0 && c.last != 0
+	c.blank = handshake == 0
 	switch {
-	case handshake == 0:
+	case c.blank && c.last == 0:
 		c.age = -1
-	case handshake != c.last:
-		c.age = 0
+	case !c.blank && handshake != c.last:
+		c.last, c.age = handshake, 0
 	default:
 		c.age += min(max(now.Sub(c.seen), 0), 2*monitorInterval)
 	}
-	c.last, c.seen = handshake, now
+	c.seen = now
 	return c.age
 }
 

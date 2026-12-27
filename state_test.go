@@ -83,3 +83,40 @@ func TestHandshakeClock(t *testing.T) {
 		t.Errorf("servidor mudo por %v e as rotas ficaram", age)
 	}
 }
+
+// Na volta de uma suspensão de verdade, o driver passou uns segundos sem handshake nenhum para
+// contar, e isso era lido como servidor que nunca respondeu: as rotas saíam na hora, e o
+// Discord podia reconectar por fora antes de elas voltarem.
+func TestHandshakeZeradoNaVolta(t *testing.T) {
+	agora := time.Now()
+	var relogio handshakeClock
+	passa := func(handshake uint64, quanto time.Duration) time.Duration {
+		agora = agora.Add(quanto)
+		return relogio.observe(handshake, agora)
+	}
+
+	passa(0, 0)
+	if passa(100, monitorInterval); relogio.back {
+		t.Error("o primeiro handshake não é uma volta")
+	}
+	for _, quanto := range []time.Duration{5 * time.Minute, monitorInterval, monitorInterval} {
+		if age := passa(0, quanto); routeDecision(true, age) != keepRoutes {
+			t.Fatalf("as rotas sairiam na volta: %v", age)
+		}
+	}
+	if age := passa(200, monitorInterval); age != 0 || !relogio.back {
+		t.Errorf("handshake novo depois da volta: %v, rotas conferidas: %v", age, relogio.back)
+	}
+	if passa(200, monitorInterval); relogio.back {
+		t.Error("as rotas seriam conferidas de novo a cada leitura")
+	}
+
+	// Se o servidor não responde mais depois da volta, o prazo de sempre continua valendo.
+	var age time.Duration
+	for elapsed := time.Duration(0); elapsed < handshakeStale; elapsed += monitorInterval {
+		age = passa(0, monitorInterval)
+	}
+	if routeDecision(true, age) != dropRoutes {
+		t.Errorf("servidor mudo por %v desde a volta e as rotas ficaram", age)
+	}
+}
