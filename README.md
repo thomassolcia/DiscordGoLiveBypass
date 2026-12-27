@@ -148,7 +148,7 @@ Abra o painel pelo ícone da bandeja e desligue **Iniciar com o Windows**, no ca
 
 Um serviço chamado `DiscordGoLiveBypass`, o programa em `C:\Program Files\DiscordGoLiveBypass`, um atalho no menu Iniciar e o adaptador de rede do túnel, com o driver WireGuardNT. A configuração da VPN, com a chave, fica em `C:\ProgramData\DiscordGoLiveBypass`, numa pasta que só o sistema e os administradores leem. O tema e as outras escolhas da janela ficam em `%APPDATA%\DiscordGoLiveBypass`. Com **Iniciar com o Windows** ligado, há também uma entrada no Iniciar do Windows da sua conta, a mesma que aparece no Gerenciador de Tarefas.
 
-**Desinstalar**, no canto de baixo da janela, remove tudo isso, inclusive o driver, e o arquivo da VPN que a 2.0 guardava na sua conta. Sobra só `%APPDATA%\DiscordGoLiveBypass.exe`, o cache do navegador embutido que desenha a janela, que o Windows mantém em uso até ela fechar. Não tem nada seu ali, e dá para apagar.
+**Desinstalar**, no canto de baixo da janela, remove tudo isso, inclusive o driver, e o arquivo da VPN que a 2.0 guardava na sua conta. Sobra só `%APPDATA%\DiscordGoLiveBypass.exe`, o cache do navegador embutido que desenha a janela, que o Windows mantém em uso até ela fechar. Não tem nada seu ali, e dá para apagar. A cópia do programa que faz a remoção, em `C:\Windows\Temp`, sai sozinha quando o Windows reiniciar.
 </details>
 
 <details>
