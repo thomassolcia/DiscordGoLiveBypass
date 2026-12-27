@@ -14,6 +14,7 @@ const s = {
   escolhido: null,
   saida: null,
   conferidoEm: 0,
+  conferindo: 0,
   ocupado: '',
   erro: '',
   versaoNova: '',
@@ -64,6 +65,11 @@ function esc(texto) {
   })[c]);
 }
 
+// O Wails entrega o erro do Go dentro de um Error, que vira texto com "Error:" na frente.
+function motivo(e) {
+  return e?.message || String(e);
+}
+
 // O texto de erro vem do Go em minúscula, porque também aparece no meio de outras frases.
 function frase(texto) {
   const t = String(texto ?? '').trim();
@@ -101,7 +107,7 @@ async function salvarPreferencias(mudanca) {
   try {
     s.prefs = await go().SalvarPreferencias(s.prefs);
   } catch (e) {
-    s.erro = String(e);
+    s.erro = motivo(e);
   }
   aplicarTema();
   desenhar();
@@ -117,13 +123,16 @@ async function atualizar() {
   try {
     s.app = await go().Estado();
   } catch (e) {
-    s.erro = String(e);
+    s.erro = motivo(e);
   }
   const st = s.app?.status;
   if (st?.state === 'ligado') {
     // Escondida na bandeja, a janela continua sabendo do túnel, mas não precisa perguntar ao
     // Discord de onde ele a vê.
-    if (!document.hidden && Date.now() - s.conferidoEm > 60000) conferirSaida();
+    // Um erro costuma ser a internet ainda voltando, como na saída de uma suspensão, e não
+    // precisa ficar um minuto na tela. Só não atropela uma conferência ainda em andamento.
+    const prazo = s.saida?.erro && s.conferindo !== s.conferidoEm ? 10000 : 60000;
+    if (!document.hidden && Date.now() - s.conferidoEm > prazo) conferirSaida();
   } else {
     s.saida = null;
     s.conferidoEm = 0;
@@ -134,12 +143,14 @@ async function atualizar() {
 async function conferirSaida() {
   const pedido = Date.now();
   s.conferidoEm = pedido;
+  s.conferindo = pedido;
   let saida;
   try {
     saida = await go().ConferirSaida();
   } catch (e) {
-    saida = { erro: String(e) };
+    saida = { erro: motivo(e) };
   }
+  if (s.conferindo === pedido) s.conferindo = 0;
   // Resposta de antes de o túnel desligar, ou de o servidor mudar, já não vale.
   if (s.conferidoEm !== pedido) return;
   s.saida = saida;
@@ -154,7 +165,7 @@ async function acao(nome, fn) {
   try {
     await fn();
   } catch (e) {
-    s.erro = String(e);
+    s.erro = motivo(e);
   }
   s.ocupado = '';
   await atualizar();
@@ -748,7 +759,7 @@ async function acaoProton(fn) {
   try {
     await fn();
   } catch (e) {
-    s.proton.erro = String(e);
+    s.proton.erro = motivo(e);
     if (s.proton.etapa === 'verificacao') s.proton.etapa = 'login';
   }
   s.ocupado = '';
@@ -765,7 +776,7 @@ async function arquivoParaUsar() {
     info = await go().ProtonGerar(s.proton.pais);
   } catch (e) {
     // O Go encerra a sessão mesmo quando não consegue gerar, então só resta entrar de novo.
-    s.proton = { ...novoProton('proton'), email: s.proton.email, erro: String(e) };
+    s.proton = { ...novoProton('proton'), email: s.proton.email, erro: motivo(e) };
     return null;
   }
   // Se a troca falhar daqui para a frente, o arquivo fica marcado na lista para tentar de novo.
@@ -852,7 +863,7 @@ const acoes = {
       await go().PararEFechar(s.lembrarFechar);
       s.pedidoFechar = null;
     } catch (e) {
-      s.erro = String(e);
+      s.erro = motivo(e);
     }
     s.desligando = false;
     desenhar();

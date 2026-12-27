@@ -156,7 +156,7 @@ function paisesDoProton({ configurado, falhas = {} }) {
     falhas = ${JSON.stringify(falhas)};
     const pedido = (nome, resposta) => async (...dados) => {
       pedidos.push([nome, ...dados].join(' '));
-      if (falhas[nome]) throw falhas[nome];
+      if (falhas[nome]) throw new Error(falhas[nome]);
       return resposta;
     };
     window.go = { main: { App: {
@@ -239,4 +239,60 @@ test('enquanto gera e troca, não dá para voltar nem mudar de aba', async () =>
     assert.equal(p.js('s.proton.aba'), 'proton');
     await fim;
   }
+});
+
+// O Wails entrega o erro do Go como um Error do JavaScript, e virar texto direto punha "Error:"
+// na frente de toda mensagem.
+test('erro do Go aparece sem o prefixo do JavaScript', async () => {
+  const js = pagina();
+  const app = { version: 'v2.3.0', service_running: true, discord_open: [], status: ligado };
+  js(`
+    desenhar = () => {};
+    const falha = async () => { throw new Error('o serviço não respondeu'); };
+    window.go = { main: { App: { Estado: async () => (${JSON.stringify(app)}), ConferirSaida: falha,
+      Desligar: falha, ProtonEntrar: falha, ProtonGerar: falha, SalvarPreferencias: falha, PararEFechar: falha } } };
+    s.app = ${JSON.stringify(app)};
+  `);
+  const limpo = 'o serviço não respondeu';
+  await js('acoes.desligar()');
+  assert.equal(js('s.erro'), limpo);
+  await js('salvarPreferencias({})');
+  assert.equal(js('s.erro'), limpo);
+  await js(`acoes['fechar-parar']()`);
+  assert.equal(js('s.erro'), limpo);
+  await js('conferirSaida()');
+  assert.equal(js('s.saida.erro'), limpo);
+  await js(`acoes['proton-entrar']()`);
+  assert.equal(js('s.proton.erro'), limpo);
+  js(`s.proton = { ...novoProton('proton'), etapa: 'paises' }`);
+  await js('acoes.trocar()');
+  assert.equal(js('s.proton.erro'), limpo);
+  js(`window.go.main.App.Estado = falha`);
+  js(`s.erro = ''`);
+  await js('atualizar()');
+  assert.equal(js('s.erro'), limpo);
+});
+
+// Na volta de uma suspensão a internet demora uns segundos, e o erro da primeira conferência
+// ficava um minuto inteiro na tela, com o túnel funcionando.
+test('conferência que falhou é repetida logo', async () => {
+  const js = pagina();
+  js(`
+    desenhar = () => {};
+    pedidos = 0;
+    window.go = { main: { App: { Estado: async () => ({ service_running: true, status: ${JSON.stringify(ligado)} }), ConferirSaida: () => { pedidos++; return new Promise(() => {}); } } } };
+  `);
+  const pedidos = async (resposta, segundos) => {
+    js(`pedidos = 0; s.saida = ${JSON.stringify(resposta)}; s.conferidoEm = Date.now() - ${segundos * 1000}`);
+    await js('atualizar()');
+    return js('pedidos');
+  };
+  assert.equal(await pedidos({ erro: 'sem internet' }, 16), 1);
+  assert.equal(await pedidos({ erro: 'sem internet' }, 5), 0);
+  assert.equal(await pedidos({ erro: 'sem internet' }, 16), 1);
+  js(`pedidos = 0; s.conferidoEm = s.conferindo = Date.now() - 16000`);
+  await js('atualizar()');
+  assert.equal(js('pedidos'), 0, 'atropelou a conferência em andamento');
+  assert.equal(await pedidos(saida, 16), 0);
+  assert.equal(await pedidos(saida, 61), 1);
 });

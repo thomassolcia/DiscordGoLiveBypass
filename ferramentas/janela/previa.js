@@ -76,7 +76,7 @@
 
   let gerado = '';
   const usar = (caminho) => {
-    if (q.has('troca')) throw 'o serviço do túnel não respondeu';
+    if (q.has('troca')) throw new Error('o serviço do túnel não respondeu');
     servidor = caminho === 'proton://gerado' ? gerado : arquivo.server;
   };
 
@@ -89,7 +89,7 @@
     ConferirSaida: () => {
       switch (op('saida', 'us')) {
         case 'br': return espera({ country: 'BR', label: 'Brasil (BR)', ip: '', ms: 31, blocked: true });
-        case 'erro': return Promise.reject('a resposta demorou demais, a conexao pode estar instavel');
+        case 'erro': return Promise.reject(new Error('a resposta demorou demais, a conexão pode estar instável'));
         case 'esperando': return new Promise(() => {});
       }
       return espera({ country: 'US', label: 'Estados Unidos (US)', ip: '203.0.113.57', ms: 168, blocked: false });
@@ -106,7 +106,7 @@
     VersaoNova: () => espera(op('versao', '')),
     ProtonEntrar: ({ codigo }) => espera(codigo ? { etapa: 'paises', paises } : { etapa: 'codigo' }, 700),
     ProtonGerar: (codigo) => {
-      if (op('gerar') === 'erro') return Promise.reject('esse país não tem servidor gratuito disponível agora');
+      if (op('gerar') === 'erro') return Promise.reject(new Error('esse país não tem servidor gratuito disponível agora'));
       gerado = (paises.find((p) => p.code === codigo) ?? paises[0]).melhor;
       return espera({ ...arquivo, path: 'proton://gerado', name: 'gerado pela sua conta do Proton', server: gerado, origin: 'proton', modified: 'agora' }, 900);
     },
