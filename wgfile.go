@@ -119,6 +119,25 @@ func sameFile(a, b string) (bool, error) {
 // "# US-FREE#57". É o que a pessoa reconhece, bem mais que um IP.
 var peerLabelRe = regexp.MustCompile(`(?mi)^\s*\[Peer\]\s*\r?\n(?:\s*\r?\n)*\s*#\s*([^\r\n]{1,64}?)\s*$`)
 
+// O arquivo gerado pela conta do Proton diz até quando vale, na linha que o buildProtonConf
+// escreve. Passado esse dia o servidor deixa de responder, sem explicar por quê.
+var expiryRe = regexp.MustCompile(`(?mi)^\s*#\s*Valido ate (\d{2}/\d{2}/\d{4})\s*$`)
+
+func confExpiry(text string) (time.Time, bool) {
+	match := expiryRe.FindStringSubmatch(text)
+	if match == nil {
+		return time.Time{}, false
+	}
+	day, err := time.ParseInLocation("02/01/2006", match[1], time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return day, true
+}
+
+// expired conta o dia da validade como o último que ainda serve.
+func expired(expires, now time.Time) bool { return !now.Before(expires.AddDate(0, 0, 1)) }
+
 func serverLabel(text string) string {
 	if match := peerLabelRe.FindStringSubmatch(text); match != nil {
 		return match[1]

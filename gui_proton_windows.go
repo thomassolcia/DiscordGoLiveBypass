@@ -73,23 +73,15 @@ func (a *App) ProtonEntrar(in ProtonEntrada) (ProtonResposta, error) {
 	defer cancel()
 
 	client := newProtonClient()
-	token := ""
-	for attempt := 0; ; attempt++ {
-		err := client.login(ctx, in.Email, in.Senha, in.Codigo, token)
-		if err == nil {
-			break
-		}
-		if errors.Is(err, errProtonTwoFactor) {
-			return ProtonResposta{Etapa: "codigo"}, nil
-		}
-		var captcha *ProtonCaptcha
-		if !errors.As(err, &captcha) || attempt >= 2 {
-			return ProtonResposta{}, err
-		}
+	err := client.signIn(ctx, in.Email, in.Senha, in.Codigo, func(ctx context.Context, pending *ProtonVerification) error {
 		runtime.EventsEmit(a.ctx, "proton-verificacao")
-		if token, err = solveCaptcha(ctx, captcha); err != nil {
-			return ProtonResposta{}, err
-		}
+		return solveVerification(ctx, pending)
+	})
+	if errors.Is(err, errProtonTwoFactor) {
+		return ProtonResposta{Etapa: "codigo"}, nil
+	}
+	if err != nil {
+		return ProtonResposta{}, err
 	}
 
 	servers, err := client.servers(ctx)
@@ -124,8 +116,8 @@ func (a *App) ProtonGerar(country string) (ConfInfo, error) {
 	defer cancel()
 	text, expires, err := client.generateConf(ctx, server)
 	if err != nil {
-		var captcha *ProtonCaptcha
-		if errors.As(err, &captcha) {
+		var pending *ProtonVerification
+		if errors.As(err, &pending) {
 			return ConfInfo{}, errors.New("o Proton pediu outra verificação para gerar o arquivo, entre de novo")
 		}
 		return ConfInfo{}, err

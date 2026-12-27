@@ -20,8 +20,7 @@ import (
 const (
 	adapterName = "DiscordGoLiveBypass"
 
-	monitorInterval = 2 * time.Second
-	retryInterval   = 15 * time.Second
+	retryInterval = 15 * time.Second
 )
 
 type EngineStatus struct {
@@ -29,6 +28,8 @@ type EngineStatus struct {
 	Error     string
 	Endpoint  string
 	Routes    int
+	Mode      string        // o que está valendo, que pode não ser o pedido
+	Outside   []string      // Discords abertos que continuam fora do túnel
 	Streams   int           // transmissões abertas com o servidor no túnel
 	Handshake time.Duration // negativo enquanto nunca houve handshake
 	Rx, Tx    uint64
@@ -91,31 +92,27 @@ func (e *Engine) update(change func(*EngineStatus)) {
 	}
 }
 
-// Start liga o túnel. logs são os renderer_js.log do Discord, de onde o modo transmissão
-// tira quando cada Go Live abre e fecha.
+// Start liga o túnel. logs são os registros do Discord, de onde o modo transmissão tira
+// quando cada Go Live abre e fecha.
 func (e *Engine) Start(text, mode string, logs []string) {
+	e.start(text, mode, newMediaWatch(discordLogSources(logs)))
+}
+
+func (e *Engine) start(text, mode string, watch *mediaWatch) {
 	e.Stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	watch := newMediaWatch(discordLogSources(logs))
 	e.mu.Lock()
 	e.cancel, e.done, e.mode = cancel, done, mode
 	e.mu.Unlock()
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	// Desligar não espera o leitor: os registros são arquivos da pessoa, e outro programa pode
+	// segurar uma leitura por tempo indefinido. O túnel é que precisa ter saído.
+	go watch.run(ctx)
 	go func() {
-		defer wg.Done()
-		watch.run(ctx)
-	}()
-	go func() {
-		defer wg.Done()
+		defer close(done)
 		e.run(ctx, text, watch)
-	}()
-	go func() {
-		wg.Wait()
-		close(done)
 	}()
 }
 
@@ -159,37 +156,35 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	if err != nil {
 		return err
 	}
-	if err := cfg.ResolveEndpoints(); err != nil {
+	// O pacote do WireGuard insiste sozinho num DNS que falha, por até dois minutos quando o
+	// Windows acabou de ligar, e nesse tempo desligar o túnel ficaria esperando.
+	if err := unlessCancelled(ctx, cfg.ResolveEndpoints); err != nil {
 		return fmt.Errorf("não consegui resolver o endereço do servidor da VPN: %v", err)
 	}
 
 	// A conferência usa as rotas do modo completo, que cobrem tudo o que algum dia pode
 	// entrar no túnel, para a troca de modo não esbarrar no servidor da VPN depois.
-	resolved := ResolveDiscordHosts(5 * time.Second)
+	resolved := resolveDiscordHosts(ctx, systemLookup)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err := checkEndpoints(cfg, routesFor(modeFull, resolved)); err != nil {
 		return err
 	}
-	staticFor := func(mode string) []netip.Prefix {
-		if mode == modeStream && !watch.available() {
-			log.Printf("sem o log do Discord para ler, o modo transmissão fica igual ao completo")
-			mode = modeFull
-		}
-		return routesFor(mode, resolved)
-	}
-	// O servidor de uma transmissão vem do log, e um endereço que por acaso fosse o do
-	// próprio servidor da VPN derrubaria o túnel.
+	// O servidor de uma transmissão vem do log, e os do Discord, do DNS. Um endereço que por
+	// acaso fosse o do próprio servidor da VPN derrubaria o túnel.
 	endpoints := endpointAddrs(cfg)
+	staticFor := func(mode string) []netip.Prefix {
+		return exclude(routesFor(mode, resolved), endpoints)
+	}
 	dynamic := func() ([]netip.Prefix, int) {
 		routes, streams := watch.state()
 		return exclude(routes, endpoints), streams
 	}
-	if cfg.Interface.MTU == 0 {
-		cfg.Interface.MTU = defaultMTU
-	}
-	for i := range cfg.Peers {
-		if cfg.Peers[i].PersistentKeepalive == 0 {
-			cfg.Peers[i].PersistentKeepalive = defaultKeepalive
-		}
+	applyDefaults(cfg)
+	var addresses []netip.Addr
+	for _, prefix := range cfg.Interface.Addresses {
+		addresses = append(addresses, prefix.Addr())
 	}
 
 	adapter, err := createAdapter()
@@ -207,7 +202,7 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 
 	// O aviso entra antes de o adaptador subir: registrado depois, uma interface IPv6 que
 	// aparecesse no meio do caminho ficaria sem configuração.
-	mode := e.currentMode()
+	mode := workingMode(e.currentMode(), watch.available())
 	network := &tunnelNetwork{luid: adapter.LUID(), cfg: cfg, static: staticFor(mode), applied: map[netip.Prefix]bool{}}
 	var streams int
 	network.dynamic, streams = dynamic()
@@ -234,7 +229,7 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	if err := adapter.SetAdapterState(driver.AdapterStateUp); err != nil {
 		return fmt.Errorf("não consegui ligar o adaptador do túnel: %v", err)
 	}
-	if err := network.configure(); err != nil {
+	if err := network.configure(ctx); err != nil {
 		return err
 	}
 
@@ -242,6 +237,28 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 	e.update(func(s *EngineStatus) { s.Endpoint, s.Routes, s.Streams = endpoint, network.count(), streams })
 	log.Printf("adaptador ligado, servidor %s, modo %s, %d rotas esperando o primeiro handshake", endpoint, mode, network.count())
 
+	applyStatic := func() {
+		if err := network.setStatic(staticFor(mode)); err != nil {
+			log.Printf("rotas do modo %s: %v", mode, err)
+		}
+		log.Printf("modo %s, %d rotas", mode, network.count())
+		e.update(func(s *EngineStatus) { s.Routes = network.count() })
+	}
+	// O modo pedido e o que dá para cumprir mudam em momentos diferentes: o registro do
+	// Discord pode aparecer com o túnel já de pé, quando a pessoa instala ou abre ele.
+	followMode := func() {
+		if next := workingMode(e.currentMode(), watch.available()); next != mode {
+			mode = next
+			applyStatic()
+		}
+	}
+
+	lookups := make(chan resolvedHosts, 1)
+	attempts := 1
+	dnsTimer := time.NewTimer(nextDNSLookup(resolved, attempts))
+	defer dnsTimer.Stop()
+
+	var handshakes handshakeClock
 	started := time.Now()
 	ticker := time.NewTicker(monitorInterval)
 	defer ticker.Stop()
@@ -250,14 +267,19 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 		case <-ctx.Done():
 			return nil
 		case <-e.wake:
-			if next := e.currentMode(); next != mode {
-				mode = next
-				if err := network.setStatic(staticFor(mode)); err != nil {
-					log.Printf("trocando para o modo %s: %v", mode, err)
-				}
-				log.Printf("modo %s, %d rotas", mode, network.count())
-				e.update(func(s *EngineStatus) { s.Routes = network.count() })
+			followMode()
+			continue
+		case <-dnsTimer.C:
+			go func() { lookups <- resolveDiscordHosts(ctx, systemLookup) }()
+			continue
+		case fresh := <-lookups:
+			attempts++
+			merged, changed := resolved.merge(fresh)
+			if resolved = merged; changed {
+				log.Printf("endereços novos do Discord no DNS")
+				applyStatic()
 			}
+			dnsTimer.Reset(nextDNSLookup(resolved, attempts))
 			continue
 		case <-watch.changed:
 			routes, streams := dynamic()
@@ -268,6 +290,7 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			continue
 		case <-ticker.C:
 		}
+		followMode()
 
 		if state, err := adapter.AdapterState(); err == nil && state == driver.AdapterStateDown {
 			log.Printf("o adaptador caiu, religando")
@@ -279,7 +302,14 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			}
 		}
 
-		age, rx, tx := peerStats(adapter)
+		handshake, rx, tx := peerStats(adapter)
+		age := handshakes.observe(handshake, time.Now())
+		if handshakes.back {
+			log.Printf("o servidor voltou a responder, conferindo as rotas")
+			if err := network.reapply(); err != nil {
+				log.Printf("repondo as rotas: %v", err)
+			}
+		}
 		switch routeDecision(network.isRouted(), age) {
 		case addRoutes:
 			if err := network.setRouted(true); err != nil {
@@ -293,14 +323,48 @@ func (e *Engine) session(ctx context.Context, text string, watch *mediaWatch) er
 			log.Printf("servidor sem resposta há %s, Discord saindo direto até ele voltar", age.Round(time.Second))
 		}
 
+		var outside []string
+		if network.isRouted() {
+			outside = discordOutside(tcpConnections(), discordProcesses(), staticFor(modeStream), addresses)
+		}
 		state := sessionState(network.isRouted(), age, time.Since(started))
 		e.update(func(s *EngineStatus) {
 			s.State, s.Handshake, s.Rx, s.Tx = state, age, rx, tx
+			s.Mode, s.Outside = mode, outside
 			s.Error = ""
 			if state == stateNoServer {
-				s.Error = "o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder"
+				s.Error = noServerMessage(text, time.Now())
 			}
 		})
+	}
+}
+
+func noServerMessage(conf string, now time.Time) string {
+	if day, ok := confExpiry(conf); ok && expired(day, now) {
+		return "a configuração do Proton venceu em " + day.Format("02/01/2006") + " e o servidor parou de responder. Troque o arquivo da VPN para o Go Live voltar. O resto do Discord continua funcionando"
+	}
+	return "o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder"
+}
+
+// Sem registro do Discord para ler não há como saber quando uma transmissão abre, e o modo
+// transmissão não teria o que pôr no túnel. O completo ainda libera o Go Live.
+func workingMode(mode string, hasLog bool) string {
+	if mode == modeStream && !hasLog {
+		return modeFull
+	}
+	return mode
+}
+
+// unlessCancelled espera fn terminar, a menos que o túnel seja desligado antes. O que fn
+// fizer depois disso é descartado.
+func unlessCancelled(ctx context.Context, fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -326,19 +390,13 @@ func endpointAddrs(cfg *conf.Config) []netip.Addr {
 	return addrs
 }
 
-func peerStats(adapter *driver.Adapter) (age time.Duration, rx, tx uint64) {
+func peerStats(adapter *driver.Adapter) (handshake, rx, tx uint64) {
 	iface, err := adapter.Configuration()
 	if err != nil || iface.PeerCount == 0 {
-		return -1, 0, 0
+		return 0, 0, 0
 	}
 	peer := iface.FirstPeer()
-	if peer.LastHandshake == 0 {
-		return -1, peer.RxBytes, peer.TxBytes
-	}
-	// FILETIME: intervalos de 100 ns desde 1601.
-	const unixEpoch = 116444736000000000
-	at := time.Unix(0, int64(peer.LastHandshake-unixEpoch)*100)
-	return time.Since(at), peer.RxBytes, peer.TxBytes
+	return peer.LastHandshake, peer.RxBytes, peer.TxBytes
 }
 
 // Endereços e rotas do adaptador. O Windows pode descartar a configuração quando a
@@ -444,6 +502,18 @@ func (n *tunnelNetwork) setRouted(on bool) error {
 	return n.syncLocked()
 }
 
+// reapply põe de novo as rotas que o Windows pode ter descartado sem avisar. As que continuam lá
+// ficam como estão, para o Discord não ter um instante em que reconectar por fora.
+func (n *tunnelNetwork) reapply() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.routed {
+		return nil
+	}
+	clear(n.applied)
+	return n.syncLocked()
+}
+
 func (n *tunnelNetwork) setStatic(routes []netip.Prefix) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -506,7 +576,7 @@ func (n *tunnelNetwork) configureFamily(family winipcfg.AddressFamily) error {
 
 // A interface IPv4 do adaptador aparece um instante depois de ele subir, e até lá o
 // Windows responde "não encontrado". O mesmo prazo de um minuto do cliente oficial.
-func (n *tunnelNetwork) configure() error {
+func (n *tunnelNetwork) configure(ctx context.Context) error {
 	deadline := time.Now().Add(time.Minute)
 	for {
 		err := n.configureFamily(windows.AF_INET)
@@ -516,7 +586,11 @@ func (n *tunnelNetwork) configure() error {
 		if !errors.Is(err, windows.ERROR_NOT_FOUND) || time.Now().After(deadline) {
 			return fmt.Errorf("não consegui configurar o adaptador do túnel: %w", err)
 		}
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	if err := n.configureFamily(windows.AF_INET6); err != nil {
 		log.Printf("IPv6 do adaptador ainda não configurado: %v", err)

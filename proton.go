@@ -24,19 +24,28 @@ import (
 
 // O Proton não tem API pública para terceiros. Este cliente fala com a mesma API do app
 // oficial para Linux e se apresenta como ele, do mesmo jeito que o protonvpn-wg-confgen
-// (GPL-3.0), de onde vêm os caminhos, os códigos de erro e o formato do certificado. Se o
-// Proton aposentar esta versão, o login para com o código 5003 e a saída é atualizar o
-// programa; o caminho do arquivo .conf continua funcionando sem login nenhum.
+// (GPL-3.0), de onde vêm os caminhos, os códigos de erro e o formato do certificado.
+//
+// O Proton aposenta versões velhas do app, e aí o login para com o código 5003 em todas as
+// cópias deste programa. Aconteceu em dezembro de 2026 com a linux-vpn@4.17.2 da 2.2.0. O
+// conserto é acompanhar o app oficial aqui: protonClientVersion é a versão do
+// python-proton-vpn-api-core, e o prefixo é o que o session_holder.py dele monta. O teste
+// TestProtonAuthInfoAoVivo diz na hora se a versão ainda serve. O caminho do arquivo .conf
+// não depende de nada disto.
 const (
-	protonAPI        = "https://vpn-api.proton.me"
-	protonAppVersion = "linux-vpn@4.17.2"
-	protonUserAgent  = "ProtonVPN/4.17.2 (Linux; Ubuntu)"
+	protonAPI           = "https://vpn-api.proton.me"
+	protonClientVersion = "7.0.0"
+	protonAppVersion    = "linux-vpn-gui@" + protonClientVersion + "+x86-64"
+	protonUserAgent     = "ProtonVPN/" + protonClientVersion + " (Linux; ubuntu/26.04)"
+	protonVerifyPage    = "https://verify.proton.me/"
 
 	protonCodeOK           = 1000
 	protonCodeMulti        = 1001
 	protonCodeWrongPass    = 8002
-	protonCodeCaptcha      = 9001
+	protonCodeVerify       = 9001
+	protonCodeVerifyFailed = 12087
 	protonCodeTwoPassword  = 10013
+	protonCodeBadVersion   = 5002
 	protonCodeOldVersion   = 5003
 	protonCodeOldVersion2  = 5005
 	protonCodeAccountGone  = 10002
@@ -54,18 +63,96 @@ const (
 
 var (
 	errProtonTwoFactor = errors.New("a conta tem verificação em duas etapas: digite o código do aplicativo autenticador")
+	errProtonWrongPass = errors.New("e-mail ou senha do Proton incorretos")
+	// O Proton não diz qual dos dois errou, e o código é o que mais erra: ele muda a cada
+	// trinta segundos.
+	errProtonWrongCode = errors.New("o Proton não aceitou a senha ou o código de verificação. O código muda a cada 30 segundos: confira no aplicativo autenticador e tente de novo")
 	errProtonNoServer  = errors.New("o Proton não devolveu nenhum servidor gratuito fora do Brasil disponível agora")
 )
 
-// ProtonCaptcha é o pedido de verificação humana do Proton, com o endereço da página que
-// a resolve e o desafio que a resposta precisa trazer no começo.
-type ProtonCaptcha struct {
-	URL       string
-	Challenge string
+// ProtonVerification é o pedido de verificação humana do Proton: a página que a resolve e o
+// que volta com o pedido repetido. A própria página avisa o Proton de que a pessoa terminou,
+// então basta mandar de volta o mesmo token, sem a resposta do CAPTCHA.
+type ProtonVerification struct {
+	URL   string
+	Token string
+	Type  string
 }
 
-func (c *ProtonCaptcha) Error() string {
+func (v *ProtonVerification) Error() string {
 	return "o Proton pediu uma verificação de segurança"
+}
+
+func (v *ProtonVerification) headers() map[string]string {
+	if v == nil {
+		return nil
+	}
+	return map[string]string{
+		"x-pm-human-verification-token":      v.Token,
+		"x-pm-human-verification-token-type": v.Type,
+	}
+}
+
+// validVerificationURL só deixa abrir página do próprio Proton: o endereço vem na resposta
+// do servidor e vira a janelinha onde a pessoa digita um código.
+func validVerificationURL(raw string) bool {
+	page, err := url.Parse(raw)
+	if err != nil || page.Scheme != "https" || page.User != nil || page.Port() != "" {
+		return false
+	}
+	return page.Hostname() == "proton.me" || strings.HasSuffix(page.Hostname(), ".proton.me")
+}
+
+type protonDetails struct {
+	HumanVerificationToken   string   `json:"HumanVerificationToken"`
+	HumanVerificationMethods []string `json:"HumanVerificationMethods"`
+	WebURL                   string   `json:"WebUrl"`
+}
+
+// verification escolhe o que dá para resolver na janelinha: o CAPTCHA, quando a página
+// oferece, ou o código mandado para o e-mail ou o telefone de recuperação.
+func (d protonDetails) verification() (*ProtonVerification, bool) {
+	page := d.WebURL
+	if page == "" && (len(d.HumanVerificationMethods) == 0 || contains(d.HumanVerificationMethods, "captcha")) {
+		// Resposta mais antiga não traz a página.
+		page = protonVerifyPage + "?" + url.Values{"methods": {"captcha"}, "token": {d.HumanVerificationToken}}.Encode()
+	}
+	if d.HumanVerificationToken == "" || !validVerificationURL(page) {
+		return nil, false
+	}
+	parsed, _ := url.Parse(page)
+	methods := strings.Split(strings.Join(parsed.Query()["methods"], ","), ",")
+	v := &ProtonVerification{URL: page, Token: d.HumanVerificationToken}
+	if contains(methods, "captcha") {
+		v.Type = "captcha"
+		return v, true
+	}
+	// A página não conta qual dos dois a pessoa usou, então vão os que ela ofereceu.
+	var recovery []string
+	for _, method := range []string{"ownership-email", "ownership-sms"} {
+		if contains(methods, method) {
+			recovery = append(recovery, method)
+		}
+	}
+	v.Type = strings.Join(recovery, ",")
+	return v, v.Type != ""
+}
+
+// withVerification repete o passo quando o Proton pede verificação, com a resposta junto. O
+// token vale uma vez só, e por isso cada tentativa leva apenas o do último pedido.
+func withVerification(ctx context.Context, solve func(context.Context, *ProtonVerification) error, step func(*ProtonVerification) error) error {
+	var answer *ProtonVerification
+	for attempt := 0; ; attempt++ {
+		err := step(answer)
+		var pending *ProtonVerification
+		if !errors.As(err, &pending) || attempt >= 2 {
+			return err
+		}
+		if err := solve(ctx, pending); err != nil {
+			return err
+		}
+		answer = pending
+	}
 }
 
 type protonClient struct {
@@ -80,11 +167,9 @@ func newProtonClient() *protonClient {
 }
 
 type protonResponse struct {
-	Code    int    `json:"Code"`
-	Error   string `json:"Error"`
-	Details struct {
-		HumanVerificationToken string `json:"HumanVerificationToken"`
-	} `json:"Details"`
+	Code    int           `json:"Code"`
+	Error   string        `json:"Error"`
+	Details protonDetails `json:"Details"`
 }
 
 func (c *protonClient) call(ctx context.Context, method, path string, body any, headers map[string]string, out any) error {
@@ -128,7 +213,7 @@ func (c *protonClient) call(ctx context.Context, method, path string, body any, 
 		return fmt.Errorf("o Proton respondeu algo inesperado (HTTP %d)", res.StatusCode)
 	}
 	if status.Code != protonCodeOK && status.Code != protonCodeMulti {
-		return protonError(status, c.base)
+		return protonError(status)
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
@@ -136,20 +221,21 @@ func (c *protonClient) call(ctx context.Context, method, path string, body any, 
 	return nil
 }
 
-func protonError(status protonResponse, base string) error {
+func protonError(status protonResponse) error {
 	switch status.Code {
-	case protonCodeCaptcha:
-		query := url.Values{"Token": {status.Details.HumanVerificationToken}}
-		return &ProtonCaptcha{
-			URL:       base + "/core/v4/captcha?" + query.Encode(),
-			Challenge: status.Details.HumanVerificationToken,
+	case protonCodeVerify:
+		if v, ok := status.Details.verification(); ok {
+			return v
 		}
+		return errors.New("o Proton pediu uma verificação que só dá para fazer no site dele. Entre uma vez em account.proton.me por este computador e tente de novo, ou use um arquivo .conf baixado de lá")
+	case protonCodeVerifyFailed:
+		return errors.New("o Proton não aceitou a verificação: ela não foi concluída ou venceu. Tente entrar de novo")
 	case protonCodeWrongPass:
-		return errors.New("e-mail ou senha do Proton incorretos")
+		return errProtonWrongPass
 	case protonCodeTwoPassword:
 		return errors.New("a conta usa o modo antigo de duas senhas, que este programa não aceita. Em account.proton.me, vá em Configurações, Conta e senha, e mude para o modo de uma senha")
-	case protonCodeOldVersion, protonCodeOldVersion2:
-		return errors.New("o Proton não aceita mais a versão de login que este programa usa. Atualize o DiscordGoLiveBypass ou use um arquivo .conf baixado no site")
+	case protonCodeBadVersion, protonCodeOldVersion, protonCodeOldVersion2:
+		return errors.New("o Proton mudou o login e esta versão do programa não consegue mais entrar na conta. Baixe o arquivo .conf no site do Proton e use a aba \"Tenho o arquivo .conf\": ele funciona do mesmo jeito")
 	case protonCodeAccountGone, protonCodeAccountBlock:
 		return errors.New("o Proton diz que esta conta está desativada")
 	}
@@ -174,8 +260,9 @@ func normalizeTwoFactor(code string) (string, error) {
 
 // login faz o SRP do Proton: a senha nunca sai do computador, só a prova de que ela é
 // conhecida. twoFactor pode vir vazio na primeira tentativa; se a conta exigir, a resposta
-// é errProtonTwoFactor e a janela pede o código. hvToken é a resposta de um CAPTCHA.
-func (c *protonClient) login(ctx context.Context, username, password, twoFactor, hvToken string) error {
+// é errProtonTwoFactor e a janela pede o código. answer é uma verificação já resolvida, ou
+// nil.
+func (c *protonClient) login(ctx context.Context, username, password, twoFactor string, answer *ProtonVerification) error {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" {
 		return errors.New("preencha o e-mail e a senha da conta do Proton")
@@ -222,19 +309,16 @@ func (c *protonClient) login(ctx context.Context, username, password, twoFactor,
 		request["TwoFactorCode"] = code
 	}
 
-	headers := map[string]string{}
-	if hvToken != "" {
-		headers["x-pm-human-verification-token"] = hvToken
-		headers["x-pm-human-verification-token-type"] = "captcha"
-	}
-
 	var session struct {
 		UID         string   `json:"UID"`
 		AccessToken string   `json:"AccessToken"`
 		ServerProof string   `json:"ServerProof"`
 		Scopes      []string `json:"Scopes"`
 	}
-	if err := c.call(ctx, http.MethodPost, "/auth", request, headers, &session); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/auth", request, answer.headers(), &session); err != nil {
+		if _, sent := request["TwoFactorCode"]; sent && errors.Is(err, errProtonWrongPass) {
+			return errProtonWrongCode
+		}
 		return err
 	}
 	// Se a prova do servidor não bater, quem respondeu não é o Proton.
@@ -245,35 +329,59 @@ func (c *protonClient) login(ctx context.Context, username, password, twoFactor,
 
 	// Algumas contas só ganham acesso à VPN depois do código de duas etapas, mesmo quando
 	// o /auth/info não avisou. O mesmo código serve aqui.
-	if !hasScope(session.Scopes, "vpn") && hasScope(session.Scopes, "twofactor") {
-		if twoFactor == "" {
+	if !contains(session.Scopes, "vpn") && contains(session.Scopes, "twofactor") {
+		if err := c.secondFactor(ctx, twoFactor); err != nil {
 			c.logout(ctx)
-			return errProtonTwoFactor
-		}
-		code, err := normalizeTwoFactor(twoFactor)
-		if err != nil {
 			return err
-		}
-		var upgraded struct {
-			Scopes []string `json:"Scopes"`
-		}
-		if err := c.call(ctx, http.MethodPost, "/auth/2fa", map[string]any{"TwoFactorCode": code}, nil, &upgraded); err != nil {
-			return err
-		}
-		if !hasScope(upgraded.Scopes, "vpn") {
-			return errors.New("o Proton não liberou o acesso à VPN para esta sessão")
 		}
 	}
 	return nil
 }
 
-func hasScope(scopes []string, want string) bool {
-	for _, scope := range scopes {
-		if scope == want {
-			return true
-		}
+func (c *protonClient) secondFactor(ctx context.Context, twoFactor string) error {
+	if twoFactor == "" {
+		return errProtonTwoFactor
 	}
-	return false
+	code, err := normalizeTwoFactor(twoFactor)
+	if err != nil {
+		return err
+	}
+	var upgraded struct {
+		Scopes []string `json:"Scopes"`
+	}
+	err = c.call(ctx, http.MethodPost, "/auth/2fa", map[string]any{"TwoFactorCode": code}, nil, &upgraded)
+	if errors.Is(err, errProtonWrongPass) {
+		return errProtonWrongCode
+	}
+	if err == nil && !contains(upgraded.Scopes, "vpn") {
+		return errors.New("o Proton não liberou o acesso à VPN para esta sessão")
+	}
+	return err
+}
+
+// release confere se a sessão está livre para usar. Em conta sem duas etapas o Proton aceita
+// a senha, mas segura a sessão até uma verificação, e só diz isso no primeiro pedido depois
+// do login. O app oficial faz a pergunta neste mesmo endereço.
+func (c *protonClient) release(ctx context.Context, answer *ProtonVerification) error {
+	return c.call(ctx, http.MethodGet, "/vpn/v2", nil, answer.headers(), nil)
+}
+
+// signIn junta o login e a liberação da sessão. Se a segunda parte falhar, a sessão que já
+// estava aberta é encerrada, para não sobrar nada válido na conta.
+func (c *protonClient) signIn(ctx context.Context, username, password, twoFactor string, solve func(context.Context, *ProtonVerification) error) error {
+	err := withVerification(ctx, solve, func(answer *ProtonVerification) error {
+		return c.login(ctx, username, password, twoFactor, answer)
+	})
+	if err != nil {
+		return err
+	}
+	err = withVerification(ctx, solve, func(answer *ProtonVerification) error {
+		return c.release(ctx, answer)
+	})
+	if err != nil {
+		c.logout(ctx)
+	}
+	return err
 }
 
 // A sessão só existe para gerar o arquivo. Encerrar logo depois não deixa nada válido
@@ -395,8 +503,8 @@ func (c *protonClient) certificate(ctx context.Context, public ed25519.PublicKey
 		"Duration": fmt.Sprintf("%d min", protonCertMinutes), "Features": features,
 	}, nil, &cert)
 	if err != nil {
-		var captcha *ProtonCaptcha
-		if errors.As(err, &captcha) {
+		var pending *ProtonVerification
+		if errors.As(err, &pending) {
 			return time.Time{}, err
 		}
 		err = c.call(ctx, http.MethodPost, "/vpn/v1/certificate", map[string]any{

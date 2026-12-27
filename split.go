@@ -33,7 +33,8 @@ const (
 
 type rtcEvent struct {
 	Kind   rtcKind
-	Stream bool // conexão do Go Live, e não a de voz e câmera
+	Source string // o registro de onde veio, para dois Discords abertos não se misturarem
+	Stream bool   // conexão do Go Live, e não a de voz e câmera
 	ID     string
 	Addr   netip.Addr
 }
@@ -102,7 +103,8 @@ type splitter struct {
 	pendingID string
 	lastVoice string
 	streams   map[string]netip.Addr // conexão de transmissão -> servidor de mídia
-	voice     map[string]netip.Addr // conexão de voz -> servidor de mídia
+	voice     map[string]netip.Addr // conexão que fica fora do túnel, a da voz -> servidor de mídia
+	phoenix   phoenixCall
 }
 
 func newSplitter() *splitter {
@@ -112,6 +114,10 @@ func newSplitter() *splitter {
 // handle aplica um evento e diz se as rotas que o splitter pede mudaram.
 func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 	before := s.routesKey()
+	unknown := ev.Source + unknownStream
+	if ev.ID != "" {
+		ev.ID = ev.Source + ev.ID
+	}
 	switch ev.Kind {
 	case rtcStreamStart:
 		s.pending = now
@@ -128,7 +134,7 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 		if ev.Stream {
 			id := s.pendingID
 			if id == "" {
-				id = unknownStream
+				id = unknown
 			}
 			s.streams[id] = ev.Addr
 			s.pending, s.pendingID = time.Time{}, ""
@@ -140,8 +146,8 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 			break
 		}
 		if ev.Stream {
-			if s.streams[unknownStream] == ev.Addr {
-				delete(s.streams, unknownStream)
+			if s.streams[unknown] == ev.Addr {
+				delete(s.streams, unknown)
 			}
 			s.streams[ev.ID] = ev.Addr
 		} else {
@@ -150,26 +156,69 @@ func (s *splitter) handle(ev rtcEvent, now time.Time) bool {
 	case rtcDestroy:
 		if ev.Stream {
 			delete(s.streams, ev.ID)
+			delete(s.voice, ev.ID)
 			if s.pendingID == ev.ID {
 				s.pending, s.pendingID = time.Time{}, ""
 			}
 		} else {
 			delete(s.voice, ev.ID)
 		}
+	default:
+		s.handlePhoenix(ev, now)
 	}
 	return s.routesKey() != before
 }
 
-// expire encerra a espera de uma transmissão que não abriu e diz se isso mudou as rotas.
-func (s *splitter) expire(now time.Time) bool {
-	if s.pending.IsZero() || now.Sub(s.pending) < streamPendingTimeout {
-		return false
+// settle fecha a releitura do que aconteceu antes de o túnel ligar. Transmissão que já estava
+// aberta nasceu pela conexão da pessoa e fica nela, como a voz: trocar o caminho no meio não
+// muda a decisão do Discord e ainda pode derrubar o que a pessoa está vendo.
+func (s *splitter) settle() {
+	for id, addr := range s.streams {
+		s.voice[id] = addr
 	}
-	s.pending, s.pendingID = time.Time{}, ""
-	return true
+	clear(s.streams)
+	s.pending, s.pendingID, s.phoenix.streamPending = time.Time{}, "", time.Time{}
 }
 
-func (s *splitter) waiting() bool { return !s.pending.IsZero() }
+// forget esquece o que veio de um registro e diz se isso mudou as rotas. Um Discord fechado à
+// força não escreve que a transmissão acabou, e ela ficaria contada como aberta até o túnel
+// desligar.
+func (s *splitter) forget(source string) bool {
+	before := s.routesKey()
+	for _, conns := range []map[string]netip.Addr{s.streams, s.voice} {
+		for id := range conns {
+			if strings.HasPrefix(id, source) {
+				delete(conns, id)
+			}
+		}
+	}
+	if strings.HasPrefix(s.pendingID, source) && s.pendingID != "" {
+		s.pending, s.pendingID = time.Time{}, ""
+	}
+	if s.phoenix.source == source {
+		s.endPhoenixCall()
+	}
+	return s.routesKey() != before
+}
+
+// open diz se há conexão de mídia guardada.
+func (s *splitter) open() bool { return len(s.streams)+len(s.voice) > 0 || s.phoenix.inCall }
+
+// expire encerra a espera de uma transmissão que não abriu e diz se isso mudou as rotas.
+func (s *splitter) expire(now time.Time) bool {
+	before := s.routesKey()
+	if !s.pending.IsZero() && now.Sub(s.pending) >= streamPendingTimeout {
+		s.pending, s.pendingID = time.Time{}, ""
+	}
+	if since := s.phoenix.streamPending; !since.IsZero() && now.Sub(since) >= streamPendingTimeout {
+		s.phoenix.streamPending = time.Time{}
+	}
+	return s.routesKey() != before
+}
+
+func (s *splitter) waiting() bool {
+	return !s.pending.IsZero() || !s.phoenix.streamPending.IsZero()
+}
 
 // streamAddrs são os servidores das transmissões abertas, sem repetição e em ordem.
 func (s *splitter) streamAddrs() []netip.Addr {
@@ -187,18 +236,15 @@ func (s *splitter) streamAddrs() []netip.Addr {
 
 // routes é o que precisa estar no túnel agora. Enquanto uma transmissão espera o socket,
 // entram as faixas de mídia inteiras, menos os servidores de voz em uso: a voz não muda de
-// caminho no meio da chamada só porque alguém abriu um Go Live.
+// caminho no meio da chamada só porque alguém abriu um Go Live. No Phoenix elas ficam durante
+// a chamada toda, pelo motivo que está em phoenix.go.
 func (s *splitter) routes() []netip.Prefix {
 	set := map[netip.Prefix]bool{}
 	for _, addr := range s.streamAddrs() {
 		set[hostRoute(addr)] = true
 	}
-	if s.waiting() {
-		var voice []netip.Addr
-		for _, addr := range s.voice {
-			voice = append(voice, addr)
-		}
-		for _, prefix := range exclude(mediaPrefixes, voice) {
+	if s.waiting() || s.phoenixMedia() {
+		for _, prefix := range exclude(mediaPrefixes, s.voiceAddrs()) {
 			set[prefix] = true
 		}
 	}

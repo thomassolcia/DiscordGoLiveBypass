@@ -246,15 +246,91 @@ func contains[T comparable](list []T, item T) bool {
 	return false
 }
 
-// Falha de DNS aqui não impede nada: a lista fixa já cobre o que o Discord usa hoje.
-func ResolveDiscordHosts(timeout time.Duration) resolvedHosts {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// merge junta uma resposta nova do DNS com o que já se sabia. Endereço antigo não sai: pode
+// haver uma conexão aberta nele, e tirá-la do túnel no meio faria o Discord reconectar pelo
+// IP do Brasil.
+func (r resolvedHosts) merge(fresh resolvedHosts) (merged resolvedHosts, changed bool) {
+	merged = resolvedHosts{}
+	for host, addrs := range r {
+		merged[host] = addrs
+	}
+	for host, addrs := range fresh {
+		known := append([]netip.Addr(nil), merged[host]...)
+		for _, addr := range addrs {
+			if addr = addr.Unmap(); !contains(known, addr) {
+				known = append(known, addr)
+				changed = true
+			}
+		}
+		merged[host] = known
+	}
+	return merged, changed
+}
+
+func (r resolvedHosts) complete() bool {
+	for _, host := range discordHosts {
+		if len(r[host]) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	dnsTimeout    = 5 * time.Second
+	dnsRetry      = 15 * time.Second
+	dnsRefresh    = 30 * time.Minute
+	dnsRetryLimit = 20
+)
+
+// nextDNSLookup diz quanto esperar até perguntar de novo ao DNS. Logo depois de o Windows
+// ligar, a primeira pergunta costuma falhar, e sem os endereços o conteúdo do Discord
+// (imagens, anexos) iria pelo túnel em vez de sair direto. Host que nunca responde, como
+// num DNS que bloqueia algum deles, não vira pergunta a cada 15 segundos para sempre.
+func nextDNSLookup(resolved resolvedHosts, attempts int) time.Duration {
+	if !resolved.complete() && attempts < dnsRetryLimit {
+		return dnsRetry
+	}
+	return dnsRefresh
+}
+
+type hostLookup func(ctx context.Context, host string) ([]netip.Addr, error)
+
+func systemLookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+// resolveDiscordHosts pergunta por todos os nomes ao mesmo tempo, para um que demora não
+// gastar o prazo dos outros. Falha de DNS aqui não impede nada: a lista fixa já cobre o que
+// o Discord usa hoje.
+func resolveDiscordHosts(ctx context.Context, lookup hostLookup) resolvedHosts {
+	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
 	defer cancel()
 
-	found := resolvedHosts{}
+	type answer struct {
+		host  string
+		addrs []netip.Addr
+	}
+	answers := make(chan answer, len(discordHosts))
 	for _, host := range discordHosts {
-		if addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host); err == nil {
-			found[host] = addrs
+		go func() {
+			addrs, err := lookup(ctx, host)
+			if err != nil {
+				addrs = nil
+			}
+			answers <- answer{host, addrs}
+		}()
+	}
+
+	found := resolvedHosts{}
+	for range discordHosts {
+		select {
+		case a := <-answers:
+			if len(a.addrs) > 0 {
+				found[a.host] = a.addrs
+			}
+		case <-ctx.Done():
+			return found
 		}
 	}
 	return found

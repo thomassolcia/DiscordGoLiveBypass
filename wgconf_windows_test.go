@@ -5,11 +5,13 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func writeConf(t *testing.T, text string) string {
@@ -74,6 +76,27 @@ func TestValidateConfRecusa(t *testing.T) {
 	}
 }
 
+func TestMTUPadraoPassaEmConexaoPPPoE(t *testing.T) {
+	cfg, err := parseConf(sampleConf, "teste")
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyDefaults(cfg)
+	if cfg.Interface.MTU != 1280 || cfg.Peers[0].PersistentKeepalive != defaultKeepalive {
+		t.Errorf("mtu %d, keepalive %d", cfg.Interface.MTU, cfg.Peers[0].PersistentKeepalive)
+	}
+
+	// Quem escreveu os valores no arquivo sabe o que quer.
+	texto := strings.Replace(sampleConf, "[Peer]\n", "MTU = 1412\n\n[Peer]\nPersistentKeepalive = 15\n", 1)
+	if cfg, err = parseConf(texto, "teste"); err != nil {
+		t.Fatal(err)
+	}
+	applyDefaults(cfg)
+	if cfg.Interface.MTU != 1412 || cfg.Peers[0].PersistentKeepalive != 15 {
+		t.Errorf("valores do arquivo trocados: mtu %d, keepalive %d", cfg.Interface.MTU, cfg.Peers[0].PersistentKeepalive)
+	}
+}
+
 // O arquivo montado a partir da conta do Proton precisa passar na mesma validação que o
 // serviço aplica a qualquer .conf, senão o login daria certo e o Ativar falharia.
 func TestArquivoDoProtonPassaNaValidacao(t *testing.T) {
@@ -87,4 +110,23 @@ func TestArquivoDoProtonPassaNaValidacao(t *testing.T) {
 	if summary := summarize(cfg, text); summary.Server != "US-FREE#57" || summary.Endpoint != "203.0.113.57:51820" {
 		t.Errorf("summarize = %+v", summary)
 	}
+}
+
+func TestReadConfFileAceitaUTF16(t *testing.T) {
+	little, big := []byte{0xff, 0xfe}, []byte{0xfe, 0xff}
+	for _, unit := range utf16.Encode([]rune(sampleConf)) {
+		little = binary.LittleEndian.AppendUint16(little, unit)
+		big = binary.BigEndian.AppendUint16(big, unit)
+	}
+	for name, raw := range map[string][]byte{
+		"UTF-8": []byte(sampleConf), "UTF-8 com marca": []byte("\ufeff" + sampleConf), "UTF-16": little, "UTF-16 invertido": big,
+	} {
+		path := filepath.Join(t.TempDir(), "vpn.conf")
+		os.WriteFile(path, raw, 0o600)
+		if text, err := readConfFile(path); err != nil || text != sampleConf {
+			t.Errorf("%s: %q, %v", name, text, err)
+		}
+	}
+	// Arquivo cortado no meio de um caractere não derruba nada.
+	decodeText([]byte{0xff, 0xfe, 0x41})
 }

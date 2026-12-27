@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"time"
@@ -20,15 +21,23 @@ var (
 // Dono explícito, o sistema: é isso que a janela confere antes de mandar a chave da VPN.
 // Além do sistema e dos administradores, só o usuário que instalou conversa com o serviço.
 func listenIPC(ownerSID string) (net.Listener, error) {
-	sddl := "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)"
-	if sid, err := windows.StringToSid(ownerSID); err == nil && sid.IsValid() {
-		sddl += "(A;;GRGW;;;" + sid.String() + ")"
-	}
-	sd, err := windows.SecurityDescriptorFromString(sddl)
+	sd, err := windows.SecurityDescriptorFromString("O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)" + clientACE(ownerSID))
 	if err != nil {
 		return nil, err
 	}
 	return (&namedpipe.ListenConfig{SecurityDescriptor: sd}).Listen(pipePath)
+}
+
+// clientACE deixa a pessoa ler e escrever no canal, e nada além disso. GENERIC_WRITE traria
+// junto FILE_CREATE_PIPE_INSTANCE: um programa rodando como ela abriria mais uma ponta do mesmo
+// canal, com o sistema como dono, e a janela entregaria a chave da VPN para ele.
+func clientACE(ownerSID string) string {
+	const readWrite = (windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE) &^ windows.FILE_APPEND_DATA
+	sid, err := windows.StringToSid(ownerSID)
+	if err != nil || !sid.IsValid() {
+		return ""
+	}
+	return fmt.Sprintf("(A;;0x%x;;;%s)", readWrite, sid)
 }
 
 func serveIPC(listener net.Listener, handle func(ipcRequest) ipcResponse) {

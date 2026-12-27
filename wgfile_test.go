@@ -7,6 +7,26 @@ import (
 	"time"
 )
 
+func TestConfExpiry(t *testing.T) {
+	validade := time.Date(2027, 12, 26, 15, 0, 0, 0, time.Local)
+	texto := buildProtonConf(protonServer{Name: "US-FREE#57", EntryIP: "203.0.113.57"}, make([]byte, 32), validade)
+	dia, ok := confExpiry(texto)
+	if !ok || dia.Format("2006-01-02") != "2027-12-26" {
+		t.Fatalf("confExpiry = %v, %v", dia, ok)
+	}
+	if expired(dia, time.Date(2027, 12, 26, 23, 59, 0, 0, time.Local)) {
+		t.Error("venceu ainda no último dia")
+	}
+	if !expired(dia, time.Date(2027, 12, 27, 0, 0, 0, 0, time.Local)) {
+		t.Error("não venceu no dia seguinte")
+	}
+	for _, sem := range []string{sampleConf, "# Valido ate 99/99/2027\n", "Valido ate 26/12/2027"} {
+		if dia, ok := confExpiry(sem); ok {
+			t.Errorf("confExpiry(%q) = %v, queria nada", sem, dia)
+		}
+	}
+}
+
 // Formato do arquivo que o painel do Proton entrega, com chaves de mentira.
 const sampleConf = `[Interface]
 # Key for teste

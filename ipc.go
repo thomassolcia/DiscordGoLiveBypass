@@ -18,29 +18,39 @@ const (
 	cmdEnable  = "enable"
 	cmdDisable = "disable"
 	cmdSetMode = "set_mode"
+
+	cmdSetAutostart = "set_autostart"
 )
 
 type ipcRequest struct {
-	Cmd  string `json:"cmd"`
-	Conf string `json:"conf,omitempty"`
-	Mode string `json:"mode,omitempty"`
+	Cmd       string `json:"cmd"`
+	Conf      string `json:"conf,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Autostart bool   `json:"autostart,omitempty"`
 }
 
 // ServiceStatus é tudo o que a janela sabe do túnel. Nunca carrega a chave da VPN.
 type ServiceStatus struct {
-	Version   string `json:"version"`
-	Enabled   bool   `json:"enabled"`
-	HasConf   bool   `json:"has_conf"`
-	State     string `json:"state"`
-	Error     string `json:"error,omitempty"`
-	Server    string `json:"server,omitempty"`
-	Endpoint  string `json:"endpoint,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	Routes    int    `json:"routes"`
-	Streams   int    `json:"streams"`
-	Handshake int64  `json:"handshake_s"`
-	Rx        uint64 `json:"rx"`
-	Tx        uint64 `json:"tx"`
+	Version  string `json:"version"`
+	Enabled  bool   `json:"enabled"`
+	HasConf  bool   `json:"has_conf"`
+	State    string `json:"state"`
+	Error    string `json:"error,omitempty"`
+	Server   string `json:"server,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	// O modo que está valendo, quando não dá para cumprir o pedido.
+	EffectiveMode string `json:"effective_mode,omitempty"`
+	// Discords abertos que ainda não entraram no túnel e precisam reiniciar.
+	Outside   []string `json:"discord_outside,omitempty"`
+	Expires   string   `json:"expires,omitempty"` // último dia do arquivo gerado pelo Proton, AAAA-MM-DD
+	Routes    int      `json:"routes"`
+	Streams   int      `json:"streams"`
+	Handshake int64    `json:"handshake_s"`
+	Rx        uint64   `json:"rx"`
+	Tx        uint64   `json:"tx"`
+	// Ausente num serviço de antes da 2.3, que não sabe deixar de iniciar com o Windows.
+	Autostart *bool `json:"autostart,omitempty"`
 }
 
 type ipcResponse struct {

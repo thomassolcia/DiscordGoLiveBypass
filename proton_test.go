@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -93,27 +94,145 @@ func TestNormalizeTwoFactor(t *testing.T) {
 	}
 }
 
-func TestProtonErrors(t *testing.T) {
-	var captcha *ProtonCaptcha
-	err := protonError(protonResponse{Code: protonCodeCaptcha, Details: struct {
-		HumanVerificationToken string `json:"HumanVerificationToken"`
-	}{"desafio+/=1"}}, protonAPI)
-	if !errors.As(err, &captcha) {
-		t.Fatalf("9001 deveria virar ProtonCaptcha, veio %v", err)
+// O Proton reconhece o app oficial por estes cabeçalhos. A 2.2.0 mandava linux-vpn@4.17.2 e
+// parou de entrar quando ele aposentou esse nome.
+func TestProtonSeApresentaComoOAppAtual(t *testing.T) {
+	if !regexp.MustCompile(`^linux-vpn-gui@\d+\.\d+\.\d+\+x86-64$`).MatchString(protonAppVersion) {
+		t.Errorf("x-pm-appversion = %q", protonAppVersion)
 	}
-	if captcha.Challenge != "desafio+/=1" || captcha.URL != protonAPI+"/core/v4/captcha?Token=desafio%2B%2F%3D1" {
-		t.Errorf("captcha = %+v", captcha)
+	if !regexp.MustCompile(`^ProtonVPN/\d+\.\d+\.\d+ \(Linux; [a-z]+/[\d.]+\)$`).MatchString(protonUserAgent) {
+		t.Errorf("User-Agent = %q", protonUserAgent)
+	}
+}
+
+func TestProtonErrors(t *testing.T) {
+	for name, caso := range map[string]struct {
+		details protonDetails
+		want    ProtonVerification
+	}{
+		"captcha na página que o Proton mandou": {
+			protonDetails{HumanVerificationToken: "t1", WebURL: "https://verify.proton.me/?methods=captcha,ownership-email&token=t1"},
+			ProtonVerification{URL: "https://verify.proton.me/?methods=captcha,ownership-email&token=t1", Token: "t1", Type: "captcha"},
+		},
+		"código por e-mail ou telefone": {
+			protonDetails{HumanVerificationToken: "t2", WebURL: "https://verify.proton.me/?methods=ownership-sms,ownership-email&token=t2"},
+			ProtonVerification{URL: "https://verify.proton.me/?methods=ownership-sms,ownership-email&token=t2", Token: "t2", Type: "ownership-email,ownership-sms"},
+		},
+		"resposta antiga, sem a página": {
+			protonDetails{HumanVerificationToken: "desafio+/=1", HumanVerificationMethods: []string{"captcha"}},
+			ProtonVerification{URL: "https://verify.proton.me/?methods=captcha&token=desafio%2B%2F%3D1", Token: "desafio+/=1", Type: "captcha"},
+		},
+	} {
+		var pending *ProtonVerification
+		err := protonError(protonResponse{Code: protonCodeVerify, Details: caso.details})
+		if !errors.As(err, &pending) || *pending != caso.want {
+			t.Errorf("%s: veio %+v (%v), queria %+v", name, pending, err, caso.want)
+		}
+	}
+
+	// Verificação que não dá para resolver aqui, ou página que não é do Proton, vira mensagem
+	// com o caminho do arquivo .conf, e nunca uma janela.
+	for name, details := range map[string]protonDetails{
+		"método desconhecido": {HumanVerificationToken: "t", HumanVerificationMethods: []string{"payment"}},
+		"página de fora":      {HumanVerificationToken: "t", WebURL: "https://verify.proton.me.exemplo.com/?methods=captcha"},
+		"página sem https":    {HumanVerificationToken: "t", WebURL: "http://verify.proton.me/?methods=captcha"},
+		"sem token":           {WebURL: "https://verify.proton.me/?methods=captcha"},
+	} {
+		var pending *ProtonVerification
+		err := protonError(protonResponse{Code: protonCodeVerify, Details: details})
+		if errors.As(err, &pending) || err == nil || !strings.Contains(err.Error(), ".conf") {
+			t.Errorf("%s: veio %v", name, err)
+		}
 	}
 
 	for code, want := range map[int]string{
-		protonCodeWrongPass:   "incorretos",
-		protonCodeTwoPassword: "duas senhas",
-		protonCodeOldVersion:  "Atualize",
-		12345:                 "código 12345",
+		protonCodeWrongPass:    "incorretos",
+		protonCodeTwoPassword:  "duas senhas",
+		protonCodeBadVersion:   ".conf",
+		protonCodeOldVersion:   ".conf",
+		protonCodeVerifyFailed: "não aceitou a verificação",
+		12345:                  "código 12345",
 	} {
-		if err := protonError(protonResponse{Code: code}, protonAPI); err == nil || !strings.Contains(err.Error(), want) {
+		if err := protonError(protonResponse{Code: code}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("código %d virou %v, queria algo com %q", code, err, want)
 		}
+	}
+}
+
+// protonFalso responde por caminho e guarda o que recebeu, com o token de verificação junto.
+type protonFalso struct {
+	*httptest.Server
+	pedidos []string
+}
+
+func novoProtonFalso(t *testing.T, responder func(r *http.Request, verificacao string) any) *protonFalso {
+	t.Helper()
+	p := &protonFalso{}
+	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		verificacao := r.Header.Get("x-pm-human-verification-token")
+		linha := r.Method + " " + r.URL.Path
+		if verificacao != "" {
+			linha += " " + verificacao + "/" + r.Header.Get("x-pm-human-verification-token-type")
+		}
+		p.pedidos = append(p.pedidos, linha)
+		json.NewEncoder(w).Encode(responder(r, verificacao))
+	}))
+	t.Cleanup(p.Close)
+	return p
+}
+
+func pedeVerificacao(token string) map[string]any {
+	return map[string]any{"Code": protonCodeVerify, "Details": map[string]any{
+		"HumanVerificationToken": token, "WebUrl": "https://verify.proton.me/?methods=captcha&token=" + token}}
+}
+
+// Conta sem duas etapas, desde o app 7.0: a senha é aceita, mas a sessão fica presa até uma
+// verificação, e o pedido seguinte é que conta isso. Sem tratar, a lista de servidores
+// falhava depois de um login certo.
+func TestSessaoPresaELiberadaDepoisDaVerificacao(t *testing.T) {
+	proton := novoProtonFalso(t, func(r *http.Request, verificacao string) any {
+		if r.URL.Path == "/vpn/v2" && verificacao != "segundo" {
+			if verificacao == "" {
+				return pedeVerificacao("primeiro")
+			}
+			return pedeVerificacao("segundo")
+		}
+		return map[string]any{"Code": protonCodeOK}
+	})
+	client := &protonClient{http: proton.Client(), base: proton.URL, uid: "uid", access: "token"}
+
+	var resolvidos []string
+	err := withVerification(context.Background(), func(_ context.Context, pending *ProtonVerification) error {
+		resolvidos = append(resolvidos, pending.Token)
+		return nil
+	}, func(answer *ProtonVerification) error { return client.release(context.Background(), answer) })
+	if err != nil {
+		t.Fatalf("a sessão não foi liberada: %v", err)
+	}
+	if strings.Join(resolvidos, ",") != "primeiro,segundo" {
+		t.Errorf("verificações abertas = %v", resolvidos)
+	}
+	want := "GET /vpn/v2|GET /vpn/v2 primeiro/captcha|GET /vpn/v2 segundo/captcha"
+	if got := strings.Join(proton.pedidos, "|"); got != want {
+		t.Errorf("pedidos = %s, queria %s", got, want)
+	}
+}
+
+func TestVerificacaoDesistidaNaoRepeteOPedido(t *testing.T) {
+	desistiu := errors.New("fechou")
+	pedidos := 0
+	err := withVerification(context.Background(), func(context.Context, *ProtonVerification) error { return desistiu },
+		func(*ProtonVerification) error { pedidos++; return &ProtonVerification{Token: "t"} })
+	if !errors.Is(err, desistiu) || pedidos != 1 {
+		t.Errorf("err = %v com %d pedidos", err, pedidos)
+	}
+
+	// Um Proton que nunca se dá por satisfeito não vira um laço de janelas.
+	abertas := 0
+	err = withVerification(context.Background(), func(context.Context, *ProtonVerification) error { abertas++; return nil },
+		func(*ProtonVerification) error { return &ProtonVerification{Token: "t"} })
+	if err == nil || abertas != 2 {
+		t.Errorf("err = %v depois de %d janelas", err, abertas)
 	}
 }
 

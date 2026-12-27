@@ -1,26 +1,73 @@
 package main
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
 
-func TestParseExcluded(t *testing.T) {
-	got := ParseExcluded(" br , AR, x, 123, ")
-	want := map[string]bool{"BR": true, "AR": true}
+// listenerLento segura a primeira leitura de cada conexão, como um servidor longe em que só
+// abrir a conexão segura já leva várias idas e voltas.
+type listenerLento struct {
+	net.Listener
+	espera time.Duration
+}
 
-	if len(got) != len(want) {
-		t.Fatalf("ParseExcluded = %v, queria %v", got, want)
+type conexaoLenta struct {
+	net.Conn
+	espera   time.Duration
+	primeira sync.Once
+}
+
+func (l listenerLento) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
 	}
-	for code := range want {
-		if !got[code] {
-			t.Errorf("faltou %s em %v", code, got)
-		}
+	return &conexaoLenta{Conn: conn, espera: l.espera}, nil
+}
+
+func (c *conexaoLenta) Read(b []byte) (int, error) {
+	c.primeira.Do(func() { time.Sleep(c.espera) })
+	return c.Conn.Read(b)
+}
+
+// A janela mostrava 529 ms ao lado de um servidor que respondia em 134: a conta incluía abrir a
+// conexão, que o Discord faz uma vez só e não a cada mensagem.
+func TestDemoraNaoContaAbrirAConexao(t *testing.T) {
+	const abrir, responder, corpo = 600 * time.Millisecond, 60 * time.Millisecond, 300 * time.Millisecond
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(responder)
+		w.(http.Flusher).Flush()
+		time.Sleep(corpo)
+		w.Write([]byte("loc=US\n"))
+	}))
+	srv.Listener = listenerLento{srv.Listener, abrir}
+	srv.StartTLS()
+	defer srv.Close()
+
+	started := time.Now()
+	client := newExitClient(5 * time.Second)
+	client.Transport.(*http.Transport).TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig
+	defer client.CloseIdleConnections()
+	body, latency, err := fetchTimed(client, srv.URL, srv.URL)
+	if err != nil || body != "loc=US\n" {
+		t.Fatalf("fetch = %q, %v", body, err)
+	}
+	if total := time.Since(started); total < abrir {
+		t.Fatalf("o servidor de teste devia demorar para abrir, levou %v", total)
+	}
+	if latency < responder || latency >= corpo {
+		t.Errorf("demora = %v, queria só até a resposta começar, perto de %v", latency, responder)
 	}
 
-	if empty := ParseExcluded(""); len(empty) != 0 {
-		t.Errorf("ParseExcluded(\"\") = %v, queria vazio", empty)
+	// Sem a segunda resposta ainda dá para dizer o país.
+	if body, _, err := fetchTimed(client, srv.URL, "https://127.0.0.1:1/"); err != nil || body != "loc=US\n" {
+		t.Errorf("sem a segunda resposta: %q, %v", body, err)
 	}
 }
 

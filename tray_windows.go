@@ -4,6 +4,8 @@ package main
 
 import (
 	"errors"
+	"log"
+	"os"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -36,10 +38,16 @@ var (
 	procRegisterWindowMessageW = user32.NewProc("RegisterWindowMessageW")
 	procLoadImageW             = user32.NewProc("LoadImageW")
 	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
+	procFindWindowExW          = user32.NewProc("FindWindowExW")
+	procSendMessageTimeoutW    = user32.NewProc("SendMessageTimeoutW")
 	procShellNotifyIconW       = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
 )
 
 const (
+	trayClass = "DiscordGoLiveBypassBandeja"
+
+	smtoAbortIfHung = 0x2
+
 	wmDestroy       = 0x0002
 	wmClose         = 0x0010
 	wmNull          = 0x0000
@@ -54,6 +62,8 @@ const (
 	nifMessage = 0x1
 	nifIcon    = 0x2
 	nifTip     = 0x4
+	nifInfo    = 0x10
+	niifUser   = 0x4
 
 	mfString       = 0x0
 	mfGrayed       = 0x1
@@ -215,7 +225,7 @@ func (t *tray) create() error {
 	var module windows.Handle
 	windows.GetModuleHandleEx(0, nil, &module)
 
-	className, _ := windows.UTF16PtrFromString("DiscordGoLiveBypassBandeja")
+	className, _ := windows.UTF16PtrFromString(trayClass)
 	class := wndClassEx{WndProc: trayWndProc, Instance: uintptr(module), ClassName: className}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if atom, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&class))); atom == 0 && !errors.Is(err, windows.ERROR_CLASS_ALREADY_EXISTS) {
@@ -265,6 +275,21 @@ func (t *tray) SetTip(text string) {
 	}
 }
 
+// Balloon mostra uma notificação saindo do ícone, com o próprio ícone do programa. No Windows
+// 10 e 11 ela vira um aviso comum, que também fica na central de notificações.
+func (t *tray) Balloon(title, text string) bool {
+	t.mu.Lock()
+	data := notifyIconData{Wnd: t.wnd, ID: 1, Flags: nifInfo, InfoFlags: niifUser, BalloonIcon: t.icon}
+	t.mu.Unlock()
+	titleUTF16, _ := windows.UTF16FromString(title)
+	textUTF16, _ := windows.UTF16FromString(text)
+	copy(data.InfoTitle[:len(data.InfoTitle)-1], titleUTF16)
+	copy(data.Info[:len(data.Info)-1], textUTF16)
+	data.Size = uint32(unsafe.Sizeof(data))
+	ok, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&data)))
+	return ok != 0
+}
+
 func (t *tray) showMenu() {
 	items := t.menu()
 	menu, _, _ := procCreatePopupMenu.Call()
@@ -305,5 +330,37 @@ func (t *tray) showMenu() {
 func (t *tray) Close() {
 	if t != nil && t.wnd != 0 {
 		procPostMessageW.Call(t.wnd, wmClose, 0, 0)
+	}
+}
+
+// closeOtherVersions encerra as janelas de outras versões, achadas pela janela invisível do
+// ícone, que tem o mesmo nome desde a 2.1. O túnel é do serviço e continua ligado.
+func closeOtherVersions() {
+	className, _ := windows.UTF16PtrFromString(trayClass)
+	var others []uintptr
+	for wnd := uintptr(0); ; {
+		wnd, _, _ = procFindWindowExW.Call(0, wnd, uintptr(unsafe.Pointer(className)), 0)
+		if wnd == 0 {
+			break
+		}
+		others = append(others, wnd)
+	}
+	for _, wnd := range others {
+		var pid uint32
+		windows.GetWindowThreadProcessId(windows.HWND(wnd), &pid)
+		if pid == 0 || pid == uint32(os.Getpid()) {
+			continue
+		}
+		// Fechada por aqui, a janela invisível leva o ícone junto. Sem isso ele ficaria na
+		// bandeja, sem dono, até o mouse passar por cima.
+		procSendMessageTimeoutW.Call(wnd, wmClose, 0, 0, smtoAbortIfHung, 2000, 0)
+		process, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid)
+		if err != nil {
+			log.Printf("outra versão aberta, não consegui fechar: %v", err)
+			continue
+		}
+		windows.TerminateProcess(process, 0)
+		windows.CloseHandle(process)
+		log.Printf("fechei a janela de outra versão")
 	}
 }
