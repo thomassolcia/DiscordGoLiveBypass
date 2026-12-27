@@ -105,7 +105,7 @@ func CheckExit(timeout time.Duration) (exitInfo, error) {
 		if ip, country := parseTrace(trace); country != "" {
 			return exitInfo{IP: ip, Country: country, Latency: latency}, nil
 		}
-		traceErr = fmt.Errorf("o gateway nao informou o pais de saida")
+		traceErr = fmt.Errorf("o gateway não informou o país de saída")
 	}
 
 	body, latency, err := fetchTimed(client, locationURL, gatewayURL)
@@ -114,9 +114,9 @@ func CheckExit(timeout time.Duration) (exitInfo, error) {
 	}
 	country := parseLocation(body)
 	if country == "" {
-		return exitInfo{}, fmt.Errorf("o Discord nao informou o pais de saida")
+		return exitInfo{}, fmt.Errorf("o Discord não informou o país de saída")
 	}
-	return exitInfo{IP: "nao informado", Country: country, Latency: latency}, nil
+	return exitInfo{IP: "não informado", Country: country, Latency: latency}, nil
 }
 
 // O código ISO sozinho não diz nada para quem só quer saber se saiu do Brasil.

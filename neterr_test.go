@@ -36,7 +36,7 @@ func TestDescribeNetworkBlockedByMachine(t *testing.T) {
 		"outros":  syscall.EACCES,
 	} {
 		got := DescribeNetwork(dialFailure(cause))
-		if !strings.Contains(got, "antivirus ou firewall") {
+		if !strings.Contains(got, "antivírus ou firewall") {
 			t.Errorf("%s: DescribeNetwork = %q, queria a dica de antivirus", name, got)
 		}
 		if strings.Contains(got, "cdn-cgi") {
