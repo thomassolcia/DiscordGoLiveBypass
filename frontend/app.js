@@ -277,10 +277,9 @@ function formProton() {
         ${esc(pais.label)} · ${pais.quantos} ${pais.quantos === 1 ? 'servidor' : 'servidores'}</option>`).join('');
     return `<div class="formulario" data-chave="proton-paises">${erro}
         <label class="campo"><span>Servidor gratuito</span>
-          <select data-campo="pais"><option value="" ${p.pais === '' ? 'selected' : ''}>${esc(automatico)}</option>${opcoes}</select></label>
+          <select data-campo="pais" ${s.ocupado ? 'disabled' : ''}><option value="" ${p.pais === '' ? 'selected' : ''}>${esc(automatico)}</option>${opcoes}</select></label>
         <div class="linha-acoes">
-          <button class="link" data-acao="proton-cancelar">Voltar</button>
-          <button class="principal" data-acao="proton-gerar" ${ocupado ? 'disabled' : ''}>${ocupado ? 'Gerando…' : 'Gerar o arquivo'}</button>
+          <button class="link" data-acao="proton-cancelar" ${s.ocupado ? 'disabled' : ''}>Voltar</button>
         </div>
       </div>`;
   }
@@ -379,9 +378,15 @@ function marcar(atributos, ligado, texto) {
   return `<label class="marcar"><input type="checkbox" ${atributos} ${ligado ? 'checked' : ''}><span>${texto}</span></label>`;
 }
 
+// Na aba do Proton, o arquivo marcado na outra aba não é o que a pessoa está olhando: ali o
+// que vale é o país, e o arquivo nasce no mesmo clique que o usa.
+function prontoParaUsar() {
+  if (s.proton.aba === 'proton') return s.proton.etapa === 'paises';
+  return Boolean(s.escolhido && !s.escolhido.error);
+}
+
 function telaInicial() {
-  // Na aba do Proton, o arquivo marcado na outra aba não é o que a pessoa está olhando.
-  const pronto = s.proton.aba === 'arquivo' && s.escolhido && !s.escolhido.error;
+  const pronto = prontoParaUsar();
   const ativando = s.ocupado === 'ativar';
 
   return `${avisos()}
@@ -564,12 +569,15 @@ function painel() {
 // de esticar o cartão do servidor e empurrar o resto da janela.
 function modalTroca() {
   if (!s.troca) return '';
-  const pronto = s.escolhido && !s.escolhido.error;
-  const nome = pronto ? esc(s.escolhido.server || s.escolhido.name) : '';
-  const confirmar = s.proton.aba === 'arquivo'
-    ? `<button class="principal" data-acao="trocar" ${pronto && !s.ocupado ? '' : 'disabled'}>
-        ${s.ocupado === 'trocar' ? 'Trocando…' : pronto ? `Trocar para ${nome}` : 'Escolha um arquivo'}</button>`
-    : '';
+  const pronto = prontoParaUsar();
+  const noProton = s.proton.aba === 'proton';
+  let texto = 'Escolha um arquivo';
+  if (s.ocupado === 'trocar') texto = 'Trocando…';
+  else if (noProton) texto = 'Trocar para este país';
+  else if (pronto) texto = `Trocar para ${esc(s.escolhido.server || s.escolhido.name)}`;
+  // Antes de escolher o país, o botão que segue é o do próprio login.
+  const confirmar = noProton && !pronto ? ''
+    : `<button class="principal" data-acao="trocar" ${pronto && !s.ocupado ? '' : 'disabled'}>${texto}</button>`;
   return `<div class="fundo-modal" data-acao="fechar-troca" data-chave="modal-troca">
       <section class="modal largo" role="dialog" aria-modal="true" aria-labelledby="titulo-troca">
         <h2 id="titulo-troca">Trocar de servidor</h2>
@@ -747,6 +755,26 @@ async function acaoProton(fn) {
   desenhar();
 }
 
+// O arquivo que o botão de trocar ou de ativar vai usar. No login do Proton ele ainda não
+// existe e é gerado aqui: com um botão só para isso, quem o clicava achava que tinha terminado,
+// e o túnel seguia no servidor de antes. Sem resposta, o motivo já está no formulário.
+async function arquivoParaUsar() {
+  if (s.proton.aba !== 'proton') return s.escolhido;
+  let info;
+  try {
+    info = await go().ProtonGerar(s.proton.pais);
+  } catch (e) {
+    // O Go encerra a sessão mesmo quando não consegue gerar, então só resta entrar de novo.
+    s.proton = { ...novoProton('proton'), email: s.proton.email, erro: String(e) };
+    return null;
+  }
+  // Se a troca falhar daqui para a frente, o arquivo fica marcado na lista para tentar de novo.
+  s.candidatos = [info, ...s.candidatos.filter((c) => c.origin !== 'proton')];
+  s.escolhido = info;
+  s.proton = novoProton();
+  return info;
+}
+
 // Ações -------------------------------------------------------------------------------
 
 const acoes = {
@@ -756,7 +784,9 @@ const acoes = {
   baixar: () => go().AbrirRelease(),
   ativar: () => acao('ativar', async () => {
     const discordAberto = (s.app?.discord_open?.length || 0) > 0;
-    await go().Ativar(s.escolhido.path, s.iniciarComWindows);
+    const arquivo = await arquivoParaUsar();
+    if (!arquivo) return;
+    await go().Ativar(arquivo.path, s.iniciarComWindows);
     s.escolhido = null;
     await depoisDeLigar(discordAberto);
   }),
@@ -768,7 +798,9 @@ const acoes = {
   desligar: () => acao('desligar', () => go().Desligar()),
   'abrir-discord': () => acao('abrir-discord', () => go().AbrirDiscord()),
   trocar: () => acao('trocar', async () => {
-    await go().TrocarArquivo(s.escolhido.path);
+    const arquivo = await arquivoParaUsar();
+    if (!arquivo) return;
+    await go().TrocarArquivo(arquivo.path);
     s.troca = false;
     s.escolhido = null;
     s.proton = novoProton();
@@ -846,12 +878,6 @@ const acoes = {
     p.pais = '';
     p.etapa = 'paises';
   }),
-  'proton-gerar': () => acaoProton(async () => {
-    const info = await go().ProtonGerar(s.proton.pais);
-    s.candidatos = [info, ...s.candidatos.filter((c) => c.origin !== 'proton')];
-    s.escolhido = info;
-    s.proton = novoProton('arquivo');
-  }),
   'proton-cancelar': () => {
     go().ProtonCancelar();
     s.proton = { ...novoProton('proton'), email: s.proton.email };
@@ -867,7 +893,7 @@ document.addEventListener('click', (evento) => {
   }
   const aba = evento.target.closest('[data-aba]');
   if (aba) {
-    if (s.ocupado !== 'proton') s.proton.aba = aba.dataset.aba;
+    if (!s.ocupado) s.proton.aba = aba.dataset.aba;
     desenhar();
     return;
   }

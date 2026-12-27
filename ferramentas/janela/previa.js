@@ -12,6 +12,8 @@
 //   servico=antigo|parado       erro=texto
 //   discord=aberto|fora         fora: conectado antes do túnel, precisa reiniciar
 //   registro=falta              sem registro do Discord, tudo vai pela VPN
+//   gerar=erro                  o Proton não gera o arquivo
+//   troca=erro                  o serviço não aceita o arquivo
 //   abrir=troca|proton|codigo|paises|verificacao|fechar|desligando|remover
 (() => {
   const q = new URLSearchParams(location.search);
@@ -22,6 +24,7 @@
   let estado = op('estado', 'ligado');
   let modo = op('modo', 'transmissao');
   let inicia = true;
+  let servidor = 'US-FREE#57';
   let prefs = { tema: op('tema', 'sistema'), abrir_discord: true, ao_fechar: 'perguntar' };
   const erros = {
     sem_resposta: 'o servidor da VPN não está respondendo. O Discord continua funcionando, sem Go Live, e o túnel volta sozinho quando o servidor responder',
@@ -47,7 +50,7 @@
         discord_outside: op('discord') === 'fora' ? ['Discord Canary'] : undefined,
         effective_mode: op('registro') === 'falta' ? 'completo' : undefined,
         error: q.get('erro') ?? erros[estado] ?? '',
-        server: 'US-FREE#57',
+        server: servidor,
         endpoint: '203.0.113.57:51820',
         mode: modo,
         expires: q.has('validade') ? daqui(Number(q.get('validade'))) : '',
@@ -71,6 +74,12 @@
     { code: 'JP', label: 'Japão', melhor: 'JP-FREE#3', quantos: 9 },
   ];
 
+  let gerado = '';
+  const usar = (caminho) => {
+    if (q.has('troca')) throw 'o serviço do túnel não respondeu';
+    servidor = caminho === 'proton://gerado' ? gerado : arquivo.server;
+  };
+
   window.go = { main: { App: {
     Estado: () => espera(app()),
     Preferencias: () => espera({ ...prefs }),
@@ -89,14 +98,18 @@
     Desligar: () => { estado = 'desligado'; return espera(app(), 400); },
     TrocarModo: (novo) => { modo = novo; return espera(app(), 200); },
     IniciarComWindows: (ligar) => { inicia = ligar; return espera(app(), 200); },
-    Ativar: () => { q.set('tela', 'painel'); return espera(app(), 900); },
-    TrocarArquivo: () => espera(app(), 600),
+    Ativar: async (caminho) => { await espera(null, 900); usar(caminho); q.set('tela', 'painel'); return app(); },
+    TrocarArquivo: async (caminho) => { await espera(null, 600); usar(caminho); return app(); },
     Atualizar: () => { q.delete('servico'); return espera(app(), 900); },
     AbrirDiscord: () => espera('Discord', 300),
     ReiniciarDiscord: () => { q.delete('discord'); return espera(['Discord Canary'], 1200); },
     VersaoNova: () => espera(op('versao', '')),
     ProtonEntrar: ({ codigo }) => espera(codigo ? { etapa: 'paises', paises } : { etapa: 'codigo' }, 700),
-    ProtonGerar: () => espera({ ...arquivo, path: 'proton://gerado', name: 'Gerado pela sua conta', origin: 'proton', modified: 'agora' }, 900),
+    ProtonGerar: (codigo) => {
+      if (op('gerar') === 'erro') return Promise.reject('esse país não tem servidor gratuito disponível agora');
+      gerado = (paises.find((p) => p.code === codigo) ?? paises[0]).melhor;
+      return espera({ ...arquivo, path: 'proton://gerado', name: 'gerado pela sua conta do Proton', server: gerado, origin: 'proton', modified: 'agora' }, 900);
+    },
     ProtonCancelar: () => espera(),
     PararEFechar: () => espera(null, 900),
     FecharParaBandeja: () => espera(),

@@ -13,8 +13,10 @@ const fonte = readFileSync(path.join(__dirname, '..', '..', 'frontend', 'app.js'
 function pagina() {
   const nunca = () => new Promise(() => {});
   const no = () => ({ dataset: {}, setAttribute() {}, querySelector: () => null });
+  const ouvintes = {};
   const contexto = vm.createContext({
-    document: { getElementById: no, querySelectorAll: () => [], documentElement: no(), addEventListener() {}, hidden: false },
+    ouvintes,
+    document: { getElementById: no, querySelectorAll: () => [], documentElement: no(), addEventListener: (nome, fn) => { ouvintes[nome] = fn; }, hidden: false },
     setInterval() {},
     Date, console,
   });
@@ -141,4 +143,100 @@ test('uma janela por cima de cada vez', () => {
   const js = pagina();
   js(`Object.assign(s, { troca: true, pedidoFechar: { bandeja: true } })`);
   assert.doesNotMatch(js('modalFechar() || modalTroca()'), /titulo-troca/);
+});
+
+// A página com o login do Proton feito, na escolha do país. Os testes clicam no botão que a
+// tela oferece, em vez de chamar uma ação pelo nome, para valer o que a pessoa encontra.
+function paisesDoProton({ configurado, falhas = {} }) {
+  const js = pagina();
+  const app = { version: 'v2.3.0', service_running: configurado, discord: 'Discord', discord_open: [], status: configurado ? ligado : undefined };
+  js(`
+    desenhar = () => {};
+    pedidos = [];
+    falhas = ${JSON.stringify(falhas)};
+    const pedido = (nome, resposta) => async (...dados) => {
+      pedidos.push([nome, ...dados].join(' '));
+      if (falhas[nome]) throw falhas[nome];
+      return resposta;
+    };
+    window.go = { main: { App: {
+      Estado: async () => (${JSON.stringify(app)}),
+      ConferirSaida: () => new Promise(() => {}),
+      ProtonGerar: pedido('ProtonGerar', { path: 'proton://gerado', name: 'gerado pela sua conta do Proton', server: 'NL-FREE#12', origin: 'proton' }),
+      TrocarArquivo: pedido('TrocarArquivo'),
+      Ativar: pedido('Ativar'),
+      AbrirDiscord: pedido('AbrirDiscord'),
+    } } };
+    Object.assign(s, { app: ${JSON.stringify(app)}, troca: ${configurado} });
+    s.proton = { ...novoProton('proton'), email: 'voce@exemplo.com', etapa: 'paises', pais: 'NL',
+      paises: [{ code: 'NL', label: 'Holanda', melhor: 'NL-FREE#12', quantos: 28 }] };
+  `);
+  const html = () => js(configurado ? 'modalTroca()' : 'telaInicial()');
+  return {
+    js,
+    html,
+    pedidos: () => js('pedidos.splice(0).join(", ")'),
+    clicarNoPrincipal: () => {
+      const botoes = [...html().matchAll(/<button class="principal[^>]*>/g)].map(([b]) => b).filter((b) => !/ disabled/.test(b));
+      assert.equal(botoes.length, 1, `um botão só para seguir, e não ${botoes.length}: ${botoes}`);
+      return js(`acoes[${JSON.stringify(botoes[0].match(/data-acao="([^"]+)"/)[1])}]()`);
+    },
+  };
+}
+
+// Gerar o arquivo e trocar eram dois botões. Quem clicava no primeiro achava que tinha
+// terminado e fechava a tela, com o túnel ainda no servidor de antes.
+test('escolher o país no Proton gera o arquivo e já troca, num clique', async () => {
+  const p = paisesDoProton({ configurado: true });
+  await p.clicarNoPrincipal();
+  assert.equal(p.pedidos(), 'ProtonGerar NL, TrocarArquivo proton://gerado');
+  assert.equal(p.js('s.troca'), false);
+  assert.equal(p.js('s.proton.etapa'), 'login');
+});
+
+test('na primeira tela, o mesmo clique gera o arquivo e ativa', async () => {
+  const p = paisesDoProton({ configurado: false });
+  await p.clicarNoPrincipal();
+  assert.equal(p.pedidos(), 'ProtonGerar NL, Ativar proton://gerado true, AbrirDiscord');
+  assert.equal(p.js('s.proton.etapa'), 'login');
+});
+
+test('arquivo gerado continua à mão quando a troca ou a ativação falha', async () => {
+  for (const [configurado, nome] of [[true, 'TrocarArquivo'], [false, 'Ativar']]) {
+    const p = paisesDoProton({ configurado, falhas: { [nome]: 'o serviço não respondeu' } });
+    await p.clicarNoPrincipal();
+    assert.match(p.html(), /O serviço não respondeu/);
+    assert.match(p.html(), /opcao escolhida" data-arquivo="proton:\/\/gerado"/);
+    p.pedidos();
+
+    p.js('falhas = {}');
+    await p.clicarNoPrincipal();
+    assert.match(p.pedidos(), new RegExp(`^${nome} proton://gerado`), 'gerou de novo sem precisar');
+  }
+});
+
+// O Go encerra a sessão do Proton mesmo quando não consegue gerar, e a tela dos países só
+// saberia responder que a sessão expirou.
+test('sem conseguir gerar, volta ao login com o motivo', async () => {
+  for (const configurado of [true, false]) {
+    const p = paisesDoProton({ configurado, falhas: { ProtonGerar: 'esse país não tem servidor gratuito' } });
+    await p.clicarNoPrincipal();
+    assert.equal(p.pedidos(), 'ProtonGerar NL');
+    assert.equal(p.html().split('Esse país não tem servidor gratuito').length, 2, 'o motivo aparece uma vez');
+    assert.match(p.html(), /data-campo="senha"/);
+    assert.match(p.html(), /value="voce@exemplo.com"/);
+    assert.equal(p.js('s.troca'), configurado);
+  }
+});
+
+test('enquanto gera e troca, não dá para voltar nem mudar de aba', async () => {
+  for (const configurado of [true, false]) {
+    const p = paisesDoProton({ configurado });
+    const fim = p.clicarNoPrincipal();
+    assert.match(p.html(), /data-acao="proton-cancelar" disabled/);
+    assert.match(p.html(), /<select data-campo="pais" disabled/);
+    p.js(`ouvintes.click({ target: { closest: (alvo) => alvo === '[data-aba]' ? { dataset: { aba: 'arquivo' } } : null } })`);
+    assert.equal(p.js('s.proton.aba'), 'proton');
+    await fim;
+  }
 });
