@@ -53,7 +53,7 @@ Levar o Discord inteiro tinha um preço. A voz ia até o servidor da VPN e volta
 
 O túnel precisa de um servidor WireGuard. O jeito gratuito é uma conta no Proton VPN, criada em [protonvpn.com](https://protonvpn.com). Não precisa instalar o aplicativo do Proton. Com a conta em mãos, há dois caminhos:
 
-- **Entrar com a conta dentro do programa.** Na aba **Entrar com o Proton**, você digita o e-mail e a senha, escolhe o país e o programa gera a configuração sozinho. Se a conta tiver verificação em duas etapas, ele pede o código; se o Proton pedir para confirmar que é você, a página dele abre numa janelinha.
+- **Entrar com a conta dentro do programa.** Na aba **Entrar com o Proton**, você digita o e-mail e a senha e escolhe o país. A configuração é gerada no mesmo clique que ativa o túnel ou troca de servidor. Se a conta tiver verificação em duas etapas, ele pede o código; se o Proton pedir para confirmar que é você, a página dele abre numa janelinha.
 - **Baixar o arquivo no site.** Em [account.protonvpn.com](https://account.protonvpn.com/downloads), abra **Downloads**, vá até **WireGuard configuration**, escolha **Windows** e um servidor gratuito fora do Brasil, clique em **Create** e baixe o `.conf`.
 
 Qualquer outra VPN que entregue um arquivo WireGuard serve do mesmo jeito, e quem já paga uma usa o arquivo dela.
@@ -197,7 +197,7 @@ Se aparecer que essa verificação só dá para fazer no site, entre uma vez em 
 <summary><strong>Quero trocar de servidor ou de VPN</strong></summary>
 <br>
 
-Clique em **Trocar**, no cartão **Servidor da VPN**. Na tela que abre, você escolhe outro arquivo `.conf` ou entra com a conta do Proton e escolhe o país; arrastar um arquivo para a janela abre a mesma tela. Depois de confirmar a troca, o túnel passa a usar o novo servidor na hora.
+Clique em **Trocar**, no cartão **Servidor da VPN**. Na tela que abre, você escolhe outro arquivo `.conf` ou entra com a conta do Proton, escolhe o país e clica em **Trocar para este país**; arrastar um arquivo para a janela abre a mesma tela. O túnel passa a usar o novo servidor na hora.
 
 A configuração gerada pela conta tem validade: o programa pede um ano ao Proton, e a data que ele concedeu fica à vista no cartão do servidor. Faltando duas semanas, ela vira um aviso. É só gerar outra antes do dia, pelo mesmo caminho.
 </details>
